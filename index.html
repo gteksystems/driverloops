@@ -72,6 +72,22 @@
   /* top-left route chip */
   #chip{position:fixed;left:calc(12px + var(--sl));top:calc(var(--st) + 150px);z-index:20;border-radius:25px;height:50px;padding:0 16px;font-weight:700;max-width:50vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #app.drive #chip{display:none}
+  #app.plan #chip,#app.plan #fabs{top:calc(var(--st) + 206px)}
+  #app.drive #locate,#app.drive #search{display:none}
+  #search{position:fixed;left:calc(10px + var(--sl));right:calc(10px + var(--sr));top:calc(var(--st) + 128px);z-index:30}
+  #searchBox{display:flex;align-items:center;gap:10px;border-radius:24px;padding:0 16px;height:52px}
+  #searchBox svg{width:20px;height:20px;stroke:var(--dim);fill:none;stroke-width:2.2;stroke-linecap:round;flex:none}
+  #q{flex:1;min-width:0;background:transparent;border:0;outline:0;font-size:17px;height:100%;color:#fff}
+  #q::placeholder{color:var(--dim)}
+  #results{margin-top:6px;border-radius:20px;overflow:hidden;display:none}
+  #results.show{display:block}
+  #results button{display:block;width:100%;text-align:left;background:transparent;color:#fff;padding:11px 16px;border-top:1px solid var(--line)}
+  #results button:first-child{border-top:0}
+  #results button:active{background:rgba(255,255,255,.12)}
+  #results b{display:block;font-size:16px}
+  #results small{color:var(--dim);font-size:13px}
+  #results .none{padding:12px 16px;color:var(--dim)}
+  .me{width:20px;height:20px;border-radius:50%;background:#2f8bff;border:3px solid #fff;box-shadow:0 0 0 8px rgba(47,139,255,.28),0 2px 8px rgba(0,0,0,.5)}
 
   /* markers */
   .wp{width:30px;height:30px;border-radius:50%;background:#fff;color:#0b1b33;border:3px solid var(--blue);display:grid;place-items:center;font:800 13px system-ui;box-shadow:0 2px 8px #0008}
@@ -100,8 +116,16 @@
   </div>
   <div id="alert"></div>
 
+  <div id="search">
+    <div id="searchBox" class="glass">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="q" type="search" placeholder="Search a street, intersection or address" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="Search for a street">
+    </div>
+    <div id="results" class="glass"></div>
+  </div>
   <button id="chip" class="glass" aria-label="Routes">My loop</button>
   <div id="fabs">
+    <button id="locate" class="fab glass" aria-label="Show my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
     <button id="recenter" class="fab glass" aria-label="Recenter"><svg viewBox="0 0 24 24"><path d="M12 3l7 17-7-4-7 4z"/></svg></button>
     <button id="nightBtn" class="fab glass" aria-label="Night map"><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg></button>
   </div>
@@ -283,6 +307,7 @@
     map.addLayer({ id: "route-casing", type: "line", source: "route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 7, 18, 20] } });
     map.addLayer({ id: "route-line", type: "line", source: "route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#2f8bff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 4, 18, 13] } });
     drawRoute(); if (mode === "plan") fitRoute();
+    updateMe(); if (!centeredOnce && pos && !R_().wps.length) { centeredOnce = true; map.jumpTo({ center: pos, zoom: 15.5 }); }
   });
   map.on("click", e => { if (mode === "plan") addStop(e.lngLat.lng, e.lngLat.lat); });
   const userMove = e => { if (e.originalEvent && mode === "drive") { follow = false; $("recenter").classList.add("show"); } };
@@ -379,10 +404,20 @@
   };
 
   // ------------------------------------------------------------ position updates
+  let meMarker = null, centeredOnce = false;
+  const updateMe = () => {
+    if (!mapReady || !pos) return;
+    if (mode === "drive") { if (meMarker && meMarker._a) { meMarker.remove(); meMarker._a = false; } return; }
+    if (!meMarker) { const el = document.createElement("div"); el.className = "me"; meMarker = new maplibregl.Marker({ element: el }).setLngLat(pos); }
+    meMarker.setLngLat(pos); if (!meMarker._a) { meMarker.addTo(map); meMarker._a = true; }
+  };
+  $("locate").onclick = () => { if (pos) map.easeTo({ center: pos, zoom: Math.max(map.getZoom(), 16), duration: 500 }); else toast(gpsMsg || "Waiting for GPS...", true, 3000); };
   const onFix = (lng, lat, hd, sp, acc) => {
     const t = Date.now(), np = [lng, lat];
     speed = sp != null && isFinite(sp) && sp >= 0 ? sp : (pos ? dist(pos, np) / Math.max(.2, (t - lastFix) / 1000) : 0);
     pos = np; lastFix = t; gpsMsg = "";
+    updateMe();
+    if (!centeredOnce && mapReady && mode === "plan" && !R_().wps.length) { centeredOnce = true; map.jumpTo({ center: pos, zoom: 15.5 }); }
     if (mode === "drive" && R_().loop) {
       const sn = snap(np, haveCam ? seg : null), prevS = s;
       seg = sn.i; s = sn.s; off = sn.d > 45;
@@ -415,7 +450,7 @@
     if (!("geolocation" in navigator)) { gpsMsg = "GPS is not available in this browser"; return; }
     watchId = navigator.geolocation.watchPosition(
       g => { if (!sim) onFix(g.coords.longitude, g.coords.latitude, g.coords.heading, g.coords.speed, g.coords.accuracy); },
-      err => { gpsMsg = err.code === 1 ? "Location is blocked. Allow it in your browser settings." : "Waiting for GPS..."; renderDrive(); },
+      err => { gpsMsg = err.code === 1 ? "Location is blocked. Allow it in your browser settings." : "Waiting for GPS..."; if (mode === "drive") renderDrive(); else if (err.code === 1) toast(gpsMsg, false, 6000); },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   };
   const requestWake = async () => { try { if ("wakeLock" in navigator && !wake) { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => { wake = null; }); } } catch {} };
@@ -446,11 +481,11 @@
       const l = locAt(0); if (!sim && !pos) { tgtLng = camLng = l.p[0]; tgtLat = camLat = l.p[1]; tgtBear = camBear = l.br; }
       if (pos && !sim) onFix(pos[0], pos[1], null, speed);
       else if (!pos && !sim) { map.jumpTo({ center: l.p, zoom: 16.5, pitch: 50, bearing: l.br }); }
-      renderDrive();
+      updateMe(); renderDrive();
     } else {
       stopSim(); if (puck) { puck.remove(); puck._added = false; }
       if (wake) { try { wake.release(); } catch {} wake = null; }
-      map.easeTo({ pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: 400 }); drawMarkers(); fitRoute(); renderPlan();
+      map.easeTo({ pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: 400 }); drawMarkers(); fitRoute(); renderPlan(); updateMe();
     }
   };
   $("goBtn").onclick = () => setMode("drive");
@@ -482,6 +517,49 @@
     else if (gpsMsg) toast(gpsMsg, false);
     else $("alert").className = "";
   };
+
+  // ------------------------------------------------------------ typed street / address search
+  const resBox = $("results"), qIn = $("q");
+  let searchTimer = null, searchSeq = 0;
+  const labelOf = f => {
+    const p = f.properties || {}, l1 = p.name || [p.housenumber, p.street].filter(Boolean).join(" ") || "Place";
+    const l2 = [p.name && p.street ? p.street : "", p.city || p.district || p.county || "", p.state || ""].filter(Boolean).join(", ");
+    return { l1, l2 };
+  };
+  const showResults = (items, q) => {
+    resBox.className = "glass show";
+    resBox.innerHTML = items.length ? items.map((it, i) => `<button data-i="${i}"><b>${esc(it.l1)}</b><small>${esc(it.l2)}</small></button>`).join("") : `<div class="none">No match for "${esc(q)}". Try an intersection like "Race St & N 18th St".</div>`;
+    resBox._items = items;
+  };
+  const hideResults = () => { resBox.className = "glass"; resBox._items = null; };
+  const doSearch = async q => {
+    const seq = ++searchSeq, c = map.getCenter(); let items = [];
+    try {
+      const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lat=${c.lat}&lon=${c.lng}`);
+      const j = await r.json();
+      items = (j.features || []).filter(f => f.geometry && f.geometry.coordinates).map(f => ({ ...labelOf(f), lng: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }));
+    } catch {}
+    if (!items.length) {
+      try {
+        const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(q)}&viewbox=${c.lng - .3},${c.lat + .3},${c.lng + .3},${c.lat - .3}`);
+        const j = await r.json();
+        items = j.map(x => ({ l1: x.name || String(x.display_name).split(",")[0], l2: String(x.display_name).split(",").slice(1, 4).join(",").trim(), lng: +x.lon, lat: +x.lat }));
+      } catch {}
+    }
+    if (seq === searchSeq) showResults(items, q);
+  };
+  qIn.addEventListener("input", () => {
+    clearTimeout(searchTimer); const q = qIn.value.trim();
+    if (q.length < 3) { searchSeq++; hideResults(); return; }
+    searchTimer = setTimeout(() => doSearch(q), 400);
+  });
+  const pickResult = it => {
+    if (!it) return;
+    addStop(it.lng, it.lat); qIn.value = ""; hideResults(); qIn.blur();
+    map.easeTo({ center: [it.lng, it.lat], zoom: Math.max(map.getZoom(), 15.5), duration: 500 });
+  };
+  resBox.addEventListener("click", e => { const b = e.target.closest("button[data-i]"); if (b && resBox._items) pickResult(resBox._items[+b.dataset.i]); });
+  qIn.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); if (resBox._items && resBox._items.length) pickResult(resBox._items[0]); else if (qIn.value.trim().length >= 3) doSearch(qIn.value.trim()); } });
 
   // ------------------------------------------------------------ routes menu, share, import
   const refreshSel = () => { $("routeSel").innerHTML = Object.keys(routes).map(n => `<option value="${esc(n)}"${n === cur ? " selected" : ""}>${esc(n)}</option>`).join(""); };
@@ -522,10 +600,10 @@
   };
 
   // ------------------------------------------------------------ boot
-  importFromHash(); refreshSel(); applyNight(); renderPlan();
+  importFromHash(); refreshSel(); applyNight(); renderPlan(); startGPS();
   if (!R_().loop && R_().wps.length > 1) computeRoute();
   window.addEventListener("hashchange", () => { if (importFromHash()) loadRoute(); });
-  window.__nav = { get s() { return { cur, mode, lap, s, seg, off, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
+  window.__nav = { doSearch, pickResult, get s() { return { cur, mode, lap, s, seg, off, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
 })();
 </script>
 </body>
