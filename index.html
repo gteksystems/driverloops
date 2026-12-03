@@ -74,6 +74,12 @@
   .btn[disabled]{opacity:.4}
 
   /* top-left route chip */
+  #limit{position:fixed;left:calc(12px + var(--sl));bottom:calc(var(--sb) + 112px);z-index:19;width:60px;padding:5px 0 6px;border-radius:11px;background:#fff;color:#111;border:3px solid #111;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.45);display:none;font-family:inherit}
+  #limit small{display:block;font-size:9px;font-weight:800;line-height:1.05;letter-spacing:.2px}
+  #limit b{display:block;font-size:30px;font-weight:800;line-height:1.05;font-variant-numeric:tabular-nums}
+  #app.drive #limit:not([hidden]){display:block}
+  #limit.over{border-color:#e5322d}#limit.over b{color:#e5322d}
+  .stats b.over{color:#ff5a52}
   #chip{position:fixed;left:calc(12px + var(--sl));top:calc(var(--st) + 150px);z-index:20;border-radius:25px;height:50px;padding:0 16px;font-weight:700;max-width:50vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #app.drive #chip{display:none}
   #app.plan #chip,#app.plan #fabs{top:calc(var(--st) + 132px)}
@@ -114,6 +120,7 @@
     <button id="nightBtn" class="fab glass" aria-label="Night map"><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg></button>
   </div>
 
+  <div id="limit" hidden><small>SPEED<br>LIMIT</small><b id="limN">25</b></div>
   <div id="panel" class="glass plan">
     <div id="planUi">
       <div id="planInfo"></div>
@@ -405,7 +412,7 @@
         const res = await fetch(url, { signal: routeAbort.signal });
         const j = await res.json();
         if (j.code !== "Ok" || !j.routes || !j.routes.length) throw new Error(j.message || j.code || "no route");
-        rt.loop = buildLoop(j); routeErr = ""; scheduleOffline();
+        rt.loop = buildLoop(j); routeErr = ""; scheduleOffline(); setTimeout(() => fetchLimits(), 1500);
       } catch (e) { if (e.name === "AbortError") return; routeErr = "Could not find a road route. Check the connection or move the stops closer to roads."; }
       routing = Math.max(0, routing - 1); save(); drawRoute(); renderPlan();
     }, 500);
@@ -629,7 +636,7 @@
       const th = $("then"); th.className = nm.many ? "show" : ""; th.innerHTML = nm.many ? `Then <b>${esc(nm.m2.text)}</b> in ${fmtDist(nm.d2)}` : "";
     }
     const left = Math.max(0, loop.len - s), mi = left / 1609.344;
-    $("lapN").textContent = lap; $("left").textContent = mi < 10 ? mi.toFixed(1) : Math.round(mi); $("spd").textContent = Math.round(speed * 2.23694);
+    $("lapN").textContent = lap; $("left").textContent = mi < 10 ? mi.toFixed(1) : Math.round(mi); const mph = Math.round(speed * 2.23694); $("spd").textContent = mph; showLimit(loop, mph);
     if (!pos && !sim) toast(gpsMsg || "Waiting for GPS...", true);
     else if (off) toast(detour ? "Off route. Follow the blue line back to the loop." : "Off route. Finding the way back...", false);
     else if (gpsMsg) toast(gpsMsg, false);
@@ -674,6 +681,58 @@
     } catch { return false; }
   };
 
+  // ------------------------------------------------------------ speed limits (from OpenStreetMap "maxspeed" tags)
+  const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
+  const parseMax = v => {
+    v = String(v).toLowerCase().trim();
+    let m = /^(\d+(?:\.\d+)?)\s*mph$/.exec(v); if (m) return Math.round(+m[1]);
+    m = /^(\d+(?:\.\d+)?)(?:\s*km\/h)?$/.exec(v); if (m) return Math.round(+m[1] * 0.621371 / 5) * 5;   // OSM numbers without a unit are km/h
+    return null;
+  };
+  let limBusy = false;
+  const fetchLimits = async force => {
+    const rt = R_(), loop = rt.loop;
+    if (!loop || limBusy || navigator.onLine === false) return;
+    if (!force && (loop.lim || (loop.limTried && Date.now() - loop.limTried < 864e5))) return;
+    limBusy = true;
+    try {
+      const g = loop.geo; let s0 = 90, w0 = 180, n0 = -90, e0 = -180;
+      g.forEach(p => { s0 = Math.min(s0, p[1]); n0 = Math.max(n0, p[1]); w0 = Math.min(w0, p[0]); e0 = Math.max(e0, p[0]); });
+      const pad = .0015, q = `[out:json][timeout:25];way["highway"]["maxspeed"](${(s0 - pad).toFixed(5)},${(w0 - pad).toFixed(5)},${(n0 + pad).toFixed(5)},${(e0 + pad).toFixed(5)});out tags geom;`;
+      let els = null;
+      for (const ep of OVERPASS) { try { const r = await fetch(ep + "?data=" + encodeURIComponent(q)); if (!r.ok) throw 0; els = (await r.json()).elements || []; break; } catch {} }
+      if (!els) return;
+      const ways = els.filter(e => e.geometry && e.geometry.length > 1 && e.tags).map(e => ({ lim: parseMax(e.tags.maxspeed), g: e.geometry.map(x => [x.lon, x.lat]) })).filter(w => w.lim);
+      ways.forEach(w => { w.bb = [Math.min(...w.g.map(x => x[0])), Math.min(...w.g.map(x => x[1])), Math.max(...w.g.map(x => x[0])), Math.max(...w.g.map(x => x[1]))]; });
+      const lim = [], e = .0004;
+      for (let i = 0; i < g.length - 1; i++) {
+        const mid = [(g[i][0] + g[i + 1][0]) / 2, (g[i][1] + g[i + 1][1]) / 2], hd = bearing(g[i], g[i + 1]); let best = 0, bd = 22;
+        ways.forEach(w => {
+          if (mid[0] < w.bb[0] - e || mid[0] > w.bb[2] + e || mid[1] < w.bb[1] - e || mid[1] > w.bb[3] + e) return;
+          for (let k = 0; k < w.g.length - 1; k++) {
+            const d = segProj(w.g[k], w.g[k + 1], mid).d; if (d >= bd) continue;
+            const a = Math.abs(angDiff(hd, bearing(w.g[k], w.g[k + 1]))); if (a > 35 && a < 145) continue;
+            bd = d; best = w.lim;
+          }
+        });
+        lim.push(best);
+      }
+      // short unknown stretches (e.g. at an intersection where one OSM way ends) take the limit just before them
+      for (let i = 1; i < lim.length; i++) if (!lim[i] && lim[i - 1]) { let j = i, run = 0; while (j < lim.length && !lim[j] && run <= 120) { run += loop.cum[j + 1] - loop.cum[j]; j++; } if (run <= 120 && j < lim.length && lim[j] === lim[i - 1]) for (let x = i; x < j; x++) lim[x] = lim[i - 1]; }
+      loop.lim = lim; loop.limTried = Date.now(); save();
+    } catch {} finally { limBusy = false; }
+  };
+  let lastLim = 0, lastLimAt = 0;
+  const segAt = (loop, sv) => { let lo = 0, hi = loop.geo.length - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (loop.cum[m] <= sv) lo = m; else hi = m - 1; } return lo; };
+  const showLimit = (loop, mph) => {
+    const el = $("limit"); let L = loop.lim ? loop.lim[segAt(loop, s)] : 0;
+    if (off) L = 0;
+    if (L) { lastLim = L; lastLimAt = Date.now(); } else if (Date.now() - lastLimAt < 10000) L = lastLim;
+    if (!L) { el.hidden = true; $("spd").classList.remove("over"); return; }
+    el.hidden = false; $("limN").textContent = L;
+    const over = mph > L; el.classList.toggle("over", over); $("spd").classList.toggle("over", over);
+  };
+
   // ------------------------------------------------------------ offline: keep the map around the loop on the phone
   if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register("sw.js").catch(() => {});
   const OFF_CACHE = "loopnav-v1";
@@ -713,9 +772,9 @@
 
   // ------------------------------------------------------------ boot
   importFromHash(); refreshSel(); applyNight(); renderPlan(); startGPS();
-  if (!R_().loop && R_().wps.length > 1) computeRoute(); else if (R_().loop) scheduleOffline();
+  if (!R_().loop && R_().wps.length > 1) computeRoute(); else if (R_().loop) { scheduleOffline(); setTimeout(() => fetchLimits(), 2000); }
   window.addEventListener("hashchange", () => { if (importFromHash()) loadRoute(); });
-  window.__nav = { saveOffline, tileXY, get s() { return { cur, mode, lap, s, seg, off, detour, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
+  window.__nav = { fetchLimits, parseMax, saveOffline, tileXY, get s() { return { cur, mode, lap, s, seg, off, detour, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
 })();
 </script>
 </body>
