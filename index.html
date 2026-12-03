@@ -146,6 +146,9 @@
   <div class="stack">
     <select id="routeSel" aria-label="Route"></select>
     <button class="btn" id="newBtn">New route</button>
+    <button class="btn" id="importBtn">Import routes from a file</button>
+    <input type="file" id="importFile" accept=".json,application/json,text/plain" hidden>
+    <label class="hint" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="importReplace" checked> Replace the routes I imported before</label>
     <label class="hint" for="nameIn">Rename this route</label>
     <input id="nameIn" type="text" autocomplete="off">
     <button class="btn" id="renameBtn">Save name</button>
@@ -258,7 +261,7 @@
         if (bb != null) { mod = modFromDelta(angDiff(bb, m.bearing_after)); }
         type = mod === "straight" ? "continue" : "turn";
         const prev = mans[mans.length - 1];
-        if (!firstOverall && mod === "straight" && prev && prev.name === nm) { acc += s.distance; firstOverall = false; return; }   // same street through a stop: no instruction
+        if (!firstOverall && (mod === "straight" || /^slight/.test(mod || "")) && prev && prev.name === nm) { acc += s.distance; firstOverall = false; return; }   // same street through a stop: no instruction
         firstOverall = false;
       }
       mans.push({ at: acc, type, mod, name: nm, ba: m.bearing_after, bb, exit: m.exit, loc: m.location, first: mans.length === 0 });
@@ -330,7 +333,7 @@
     if (resume) { const r = resume; resume = null; setMode("drive"); lap = r.lap || 1; saveDrive(); }
     updateMe(); if (!centeredOnce && pos && !R_().wps.length) { centeredOnce = true; map.jumpTo({ center: pos, zoom: 15.5 }); }
   });
-  map.on("click", e => { if (mode === "plan") addStop(e.lngLat.lng, e.lngLat.lat); });
+  map.on("click", e => { if (mode !== "plan") return; if (R_().imported) { toast("This route came from the portal. Press Start to drive it.", true, 3500); return; } addStop(e.lngLat.lng, e.lngLat.lat); });
   const userMove = e => { if (e.originalEvent && mode === "drive") { follow = false; $("recenter").classList.add("show"); } };
   map.on("dragstart", userMove); map.on("zoomstart", userMove);
   $("recenter").onclick = () => { follow = true; $("recenter").classList.remove("show"); };
@@ -342,7 +345,7 @@
   let wpMarkers = [], puck = null;
   const clearMarkers = () => { wpMarkers.forEach(m => m.remove()); wpMarkers = []; };
   const drawMarkers = () => {
-    clearMarkers(); if (!mapReady || mode !== "plan") return;
+    clearMarkers(); if (!mapReady || mode !== "plan" || R_().imported) return;
     R_().wps.forEach((w, i) => {
       const el = document.createElement("div"); el.className = "wp" + (i === 0 ? " start" : "") + (sel === i ? " sel" : ""); el.textContent = i + 1;
       const m = new maplibregl.Marker({ element: el, draggable: true }).setLngLat(w).addTo(map);
@@ -614,11 +617,11 @@
   const renderPlan = () => {
     const rt = R_(), n = rt.wps.length;
     $("arrow").innerHTML = svg("GO"); $("then").className = "";
-    $("dist").textContent = n ? n + (n === 1 ? " stop" : " stops") : "Plan a loop";
+    $("dist").textContent = rt.imported ? (rt.loop ? "Route ready" : "Loading route") : (n ? n + (n === 1 ? " stop" : " stops") : "Plan a loop");
     $("instr").textContent = rt.loop ? fmtDist(rt.loop.len) + " loop" : (n ? "Add one more stop" : "Tap the map to add stops");
     $("planInfo").innerHTML = routing > 0 ? "Finding the roads..." : (routeErr ? esc(routeErr) : (rt.loop ? `${rt.loop.mans.length} turns<small>${esc(rt.loop.mans.slice(0, 3).map(m => m.text).join("  ·  "))}</small>` : "Tap the map to add the streets you want, in order. The route follows the roads and joins back to stop 1."));
     $("goBtn").disabled = !rt.loop; $("simBtn").disabled = !rt.loop;
-    $("delBtn").hidden = sel == null; $("undoBtn").hidden = sel != null;
+    $("delBtn").hidden = sel == null; $("undoBtn").hidden = sel != null || !!rt.imported;
     $("chip").textContent = cur;
   };
   const renderDrive = () => {
@@ -644,7 +647,7 @@
   };
 
   // ------------------------------------------------------------ routes menu, share, import
-  const refreshSel = () => { $("routeSel").innerHTML = Object.keys(routes).map(n => `<option value="${esc(n)}"${n === cur ? " selected" : ""}>${esc(n)}</option>`).join(""); };
+  const refreshSel = () => { $("routeSel").innerHTML = Object.keys(routes).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(n => `<option value="${esc(n)}"${n === cur ? " selected" : ""}>${esc(n)}</option>`).join(""); };
   const loadRoute = () => { sel = null; save(); refreshSel(); drawRoute(); fitRoute(); renderPlan(); if (!R_().loop && R_().wps.length > 1) computeRoute(); };
   $("chip").onclick = () => { $("nameIn").value = cur; $("linkOut").hidden = true; $("shareMsg").hidden = true; armClear = armDel = false; $("clearBtn").textContent = "Clear all stops"; $("deleteBtn").textContent = "Delete route"; refreshSel(); $("menu").showModal(); };
   $("closeMenu").onclick = () => $("menu").close();
@@ -658,6 +661,31 @@
   $("deleteBtn").onclick = () => { if (!armDel) { armDel = true; $("deleteBtn").textContent = "Tap again to delete this route"; return; } delete routes[cur]; if (!Object.keys(routes).length) routes["My loop"] = { wps: [], loop: null }; cur = Object.keys(routes)[0]; $("menu").close(); loadRoute(); };
   const b64 = x => btoa(unescape(encodeURIComponent(x))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const unb64 = x => decodeURIComponent(escape(atob(x.replace(/-/g, "+").replace(/_/g, "/"))));
+  const importRoutes = data => {
+    const list = Array.isArray(data) ? data : (data && Array.isArray(data.routes) ? data.routes : null);
+    if (!list) { toast("That file doesn't look like a routes file.", false, 5000); return; }
+    let add = 0, upd = 0, curChanged = false, gone = 0;
+    list.slice(0, 300).forEach(r => {
+      const w = (r && Array.isArray(r.w) ? r.w : []).map(p => [+p[0], +p[1]]).filter(p => isFinite(p[0]) && isFinite(p[1]) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90).slice(0, 100);
+      if (w.length < 2) return;
+      const n = String(r.n || "Route").slice(0, 80), ex = routes[n];
+      if (ex && JSON.stringify(ex.wps) === JSON.stringify(w)) return;
+      routes[n] = { wps: w, loop: null, imported: true }; ex ? upd++ : add++; if (n === cur) curChanged = true;
+    });
+    if ($("importReplace") && $("importReplace").checked) {       // keep only today's imported routes (routes you made yourself are never touched)
+      const keep = new Set(list.map(r => String(r && r.n || "Route").slice(0, 80)));
+      Object.keys(routes).forEach(n => { if (routes[n].imported && !keep.has(n) && Object.keys(routes).length > 1) { delete routes[n]; gone++; if (n === cur) curChanged = true; } });
+      if (!routes[cur]) { cur = Object.keys(routes)[0]; curChanged = true; }
+    }
+    save(); refreshSel();
+    if (curChanged) loadRoute();
+    toast(add + upd + gone ? `Imported ${add} new${upd ? ", " + upd + " updated" : ""}${gone ? ", removed " + gone + " old" : ""}. Pick one from the route list.` : "Nothing new to import.", true, 6000);
+  };
+  $("importBtn").onclick = () => $("importFile").click();
+  $("importFile").onchange = async e => {
+    const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f) return;
+    try { importRoutes(JSON.parse(await f.text())); $("menu").close(); } catch { toast("Could not read that file.", false, 5000); }
+  };
   const shareLink = () => location.origin + location.pathname + "#r=" + b64(JSON.stringify({ n: cur, w: R_().wps }));
   const doShare = async () => {
     const url = shareLink(), out = $("linkOut");
@@ -774,7 +802,7 @@
   importFromHash(); refreshSel(); applyNight(); renderPlan(); startGPS();
   if (!R_().loop && R_().wps.length > 1) computeRoute(); else if (R_().loop) { scheduleOffline(); setTimeout(() => fetchLimits(), 2000); }
   window.addEventListener("hashchange", () => { if (importFromHash()) loadRoute(); });
-  window.__nav = { fetchLimits, parseMax, saveOffline, tileXY, get s() { return { cur, mode, lap, s, seg, off, detour, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
+  window.__nav = { importRoutes, fetchLimits, parseMax, saveOffline, tileXY, get s() { return { cur, mode, lap, s, seg, off, detour, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
 })();
 </script>
 </body>
