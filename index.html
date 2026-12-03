@@ -133,7 +133,7 @@
       <div class="btnrow"><button class="btn" id="simBtn">Test drive (simulate)</button></div>
     </div>
     <div class="stats" id="driveUi">
-      <div><b id="lapN">1</b><small>Lap</small></div>
+      <div><b id="lapN">0</b><small>Lap</small></div>
       <div><b id="left">0</b><small id="leftU">mi left</small></div>
       <div><b id="spd">0</b><small>mph</small></div>
       <button class="end" id="endBtn">End</button>
@@ -156,6 +156,7 @@
     <p class="hint" id="shareMsg" hidden></p>
     <button class="btn danger" id="clearBtn">Clear all stops</button>
     <button class="btn danger" id="deleteBtn">Delete route</button>
+    <button class="btn" id="logBtn">Save drive log (for troubleshooting)</button>
     <button class="btn" id="closeMenu">Close</button>
   </div>
 </dialog>
@@ -363,8 +364,8 @@
   let night = store.get("loopnav2:night", false);
   let mode = "plan", sel = null, follow = true, sim = null, watchId = null, wake = null;
   let pos = null, speed = 0, lastFix = 0, gpsMsg = "", vS = 0, sFix = 0, lastUi = 0;
-  let lap = 1, s = 0, seg = 0, off = false, routing = 0, routeErr = "";
-  let detour = null, detourBusy = false, detourAt = 0, offCnt = 0;
+  let lap = 0, s = 0, seg = 0, off = false, routing = 0, routeErr = "";
+  let detour = null, detourBusy = false, detourAt = 0, offCnt = 0, offSince = 0, offFrom = null, approach = false;   // approach: driving from where you are to the route, before the looping starts
   let resume = null, lastSave = 0, savedLap = 0;   // reopen straight into driving if the page is closed or reloaded mid-shift
   { const r = store.get("loopnav2:drive", null); if (r && r.cur && Date.now() - r.at < 8 * 3600e3 && routes[r.cur] && routes[r.cur].loop && !/^#r=/.test(location.hash)) { resume = r; cur = r.cur; } }
   const saveDrive = () => { savedLap = lap; lastSave = Date.now(); store.set("loopnav2:drive", { cur, lap, at: lastSave }); };   // temporary way back after a missed turn (the saved loop never changes)
@@ -387,7 +388,7 @@
     map.addLayer({ id: "ahead-casing", type: "line", source: "ahead", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 7, 18, 20] } });
     map.addLayer({ id: "ahead-line", type: "line", source: "ahead", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#2f8bff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 4, 18, 13] } });
     drawRoute(); if (mode === "plan") fitRoute();
-    if (resume) { const r = resume; resume = null; setMode("drive"); lap = r.lap || 1; saveDrive(); }
+    if (resume) { const r = resume; resume = null; setMode("drive"); lap = r.lap != null ? r.lap : 0; saveDrive(); }
     updateMe(); if (!centeredOnce && pos && !R_().wps.length) { centeredOnce = true; map.jumpTo({ center: pos, zoom: 15.5 }); }
   });
   map.on("click", e => { if (mode !== "plan") return; if (R_().imported) { toast("This route came from the portal. Press Start to drive it.", true, 3500); return; } addStop(e.lngLat.lng, e.lngLat.lat); });
@@ -525,8 +526,9 @@
   };
   const nextMans = () => {
     const loop = R_().loop, M = loop.mans; if (!M.length) return null;
-    let k = M.findIndex(m => m.at >= s - 14); if (k < 0) k = 0;
-    const at = M[k].at >= s - 14 ? M[k].at : M[k].at + loop.len;
+    const sp = (!off && !detour && isFinite(sFix)) ? Math.min(s, sFix + 8) : s;   // never flip to the next turn on the strength of the gliding lead alone
+    let k = M.findIndex(m => m.at >= sp - 14); if (k < 0) k = 0;
+    const at = M[k].at >= sp - 14 ? M[k].at : M[k].at + loop.len;
     const k2 = (k + 1) % M.length, at2 = k2 > k ? M[k2].at : M[k2].at + loop.len;
     return { m: M[k], d: Math.max(0, at - s), m2: M[k2], d2: Math.max(0, at2 - at), many: M.length > 1 };
   };
@@ -540,6 +542,7 @@
     meMarker.setLngLat(pos); if (!meMarker._a) { meMarker.addTo(map); meMarker._a = true; }
   };
   $("locate").onclick = () => { if (pos) map.easeTo({ center: pos, zoom: Math.max(map.getZoom(), 16), duration: 500 }); else toast(gpsMsg || "Waiting for GPS...", true, 3000); };
+  let dlog = []; try { const o = JSON.parse(localStorage.getItem("loopnav2:log") || "null"); if (o && o.rows) dlog = o.rows; } catch {}
   const onFix = (lng, lat, hd, sp, acc) => {
     const t = Date.now(), np = [lng, lat];
     speed = sp != null && isFinite(sp) && sp >= 0 ? sp : (pos ? dist(pos, np) / Math.max(.2, (t - lastFix) / 1000) : 0);
@@ -547,6 +550,7 @@
     updateMe();
     if (!centeredOnce && mapReady && mode === "plan" && !R_().wps.length) { centeredOnce = true; map.jumpTo({ center: pos, zoom: 15.5 }); }
     if (mode === "drive" && R_().loop) {
+      if (speed < 2.5 && off && !approach) { off = false; offCnt = 0; offSince = 0; }   // stopped or creeping (light, traffic): GPS wander is not a missed turn
       if (acc != null && acc > 65 && haveCam) return;                        // ignore very poor fixes
       const L = R_().loop.len, wrap = d => ((d + L / 2) % L + L) % L - L / 2;
       vS += (speed - vS) * (haveCam ? .5 : 1);
@@ -554,22 +558,31 @@
       let sn = haveCam ? snapNear(np, s - 25, s + Math.max(70, vS * 3 + 45)) : null;
       if (!sn || sn.d > 40) { const full = snap(np, haveCam ? seg : null); if (!sn || full.d < sn.d - 12) sn = full; }
       seg = sn.i;
-      const rawOff = sn.d > 45, wasOff = off; offCnt = rawOff ? offCnt + 1 : 0; off = offCnt >= 3;
+      const loopNow = R_().loop, nowT = Date.now(), offLimit = Math.max(60, (acc != null ? acc * 1.5 : 0) + 25);   // weak GPS (tall buildings) is allowed to wander further before we call it "off route"
+      const aligned = hd != null && speed > 3 && sn.d < 90 && Math.abs(angDiff(hd, bearing(loopNow.geo[sn.i], loopNow.geo[sn.i + 1]))) < 45;   // pointing the right way, near the line: just GPS drift
+      if (!haveCam && !sim && sn.d > 150) approach = true;                    // far from the route: guide the driver there first
+      const rawOff = approach ? sn.d > 40 : (sn.d > offLimit && !aligned && speed >= 2.5), wasOff = off;   // a car that is stopped or crawling can't be "off route"
+      if (rawOff) { if (!offSince) { offSince = nowT; offFrom = np; } } else { offSince = 0; offFrom = null; }
+      offCnt = rawOff ? offCnt + 1 : 0;
+      if (approach) off = rawOff;
+      else if (wasOff) off = rawOff;                                              // already off: stay off until clearly back on the loop
+      else off = offCnt >= 6 && nowT - offSince >= 8000 && offFrom && dist(np, offFrom) >= 60;   // a real missed turn: well away from the loop for 8 s, and the car has actually travelled away
+      dlog.push([nowT, +lat.toFixed(6), +lng.toFixed(6), acc != null ? Math.round(acc) : null, +speed.toFixed(1), hd != null ? Math.round(hd) : null, Math.round(sn.s), Math.round(sn.d), Math.round(s), off ? 1 : 0, lap]); if (dlog.length > 1500) dlog.shift(); if (dlog.length % 15 === 0) { try { localStorage.setItem("loopnav2:log", JSON.stringify({ route: cur, rows: dlog })); } catch {} }
       if (!haveCam) { s = sn.s; sFix = sn.s; }
       else if (!rawOff && (wasOff || detour)) {                             // back on the loop: pick up where the car really is
-        if (sn.s < s && s - sn.s > L / 2) lap++;
-        s = sFix = sn.s; detour = null; aheadS = -1e9;
+        if (!approach && sn.s < s && s - sn.s > L / 2) lap++;
+        const wasAp = approach; approach = false; s = sFix = sn.s; detour = null; aheadS = -1e9; if (wasAp) toast("On the route. Looping starts now.", true, 3000);
       } else if (!rawOff) sFix = s + wrap(sn.s - s);
       if (off) {
         const now = Date.now();
         if (detour) {
           const dd = nearestOn(detour, np); detour.s = dd.s;
-          if (dd.d > 60 && !detourBusy && now - detourAt > 6000) startDetour(np, hd, sn);
-        } else if (!detourBusy && now - detourAt > 4000) startDetour(np, hd, sn);
+          if (dd.d > 60 && !detourBusy && now - detourAt > 6000) approach ? startApproach(np, hd) : startDetour(np, hd, sn);
+        } else if (!detourBusy && now - detourAt > 4000) approach ? startApproach(np, hd) : startDetour(np, hd, sn);
       }
       if (vS < .8 && Math.abs(sFix - s) < 5) sFix = s;                       // standing still: ignore GPS wobble
       if (off) { tgtLng = np[0]; tgtLat = np[1]; tgtBear = hd != null && speed > 1.5 ? hd : tgtBear; }
-      if (!haveCam) { const l = locAt(s); tgtLng = l.p[0]; tgtLat = l.p[1]; tgtBear = l.br; camLng = tgtLng; camLat = tgtLat; camBear = tgtBear; camZoom = tgtZoom = 17.6; haveCam = true; }
+      if (!haveCam) { const l = approach ? { p: np, br: hd != null ? hd : 0 } : locAt(s); tgtLng = l.p[0]; tgtLat = l.p[1]; tgtBear = l.br; camLng = tgtLng; camLat = tgtLat; camBear = tgtBear; camZoom = tgtZoom = 17.6; haveCam = true; }
       renderDrive(); updateAhead();
     }
   };
@@ -597,6 +610,17 @@
       detour = buildDetour(res[0], hv); updateAhead(true);
     } catch {} finally { detourBusy = false; renderDrive(); }
   };
+  const startApproach = async (np, hd) => {                                    // OSRM route from the car to the start of the loop
+    detourBusy = true; detourAt = Date.now(); renderDrive();
+    try {
+      const c = R_().loop.geo[0], hv = hd != null && speed > 2 ? Math.round(hd) : null; let res = null;
+      for (const useB of hv != null ? [true, false] : [false]) {
+        try { const r = await fetch(OSRM + `${np[0]},${np[1]};${c[0]},${c[1]}?overview=full&geometries=geojson&steps=true` + (useB ? `&bearings=${hv},70;&radiuses=35;` : "")); const j = await r.json(); if (j.code === "Ok" && j.routes && j.routes[0]) { res = j; break; } } catch {}
+      }
+      if (!res || mode !== "drive" || !approach) return;
+      detour = buildDetour(res, hv); updateAhead(true);
+    } catch {} finally { detourBusy = false; renderDrive(); }
+  };
   // only look at loop segments near distance range [lo, hi] along the loop (wraps around the end)
   const snapNear = (p, lo, hi) => {
     const loop = R_().loop, g = loop.geo, n = g.length - 1, L = loop.len; let best = null;
@@ -617,10 +641,10 @@
     const loop = R_().loop;
     if (loop && !off) {
       // glide along the loop at the car's speed between GPS fixes, easing toward where the latest fix says we are
-      const L = loop.len, age = Math.min(3, (Date.now() - lastFix) / 1000), v = vS < .8 ? 0 : vS;
+      const L = loop.len, age = Math.min(offCnt > 0 ? 6 : 2, (Date.now() - lastFix) / 1000), v = vS < .8 ? 0 : vS;
       const target = sFix + v * age, d = ((target - s + L / 2) % L + L) % L - L / 2;
       s += v * dt + (d - v * dt) * (1 - Math.exp(-dt / .45));
-      if (s >= L) { s -= L; lap++; } else if (s < 0) { s += L; if (lap > 1) lap--; }
+      if (s >= L) { s -= L; lap++; } else if (s < 0) { s += L; if (lap > -1) lap--; }
       const a = locAt(s), b2 = locAt((s + 14) % L);
       tgtLng = a.p[0]; tgtLat = a.p[1]; tgtBear = bearing(a.p, b2.p);
       const nm = nextMans(); tgtZoom = 18.3 - Math.min(vS, 26) / 26 * 1.7 + (nm && nm.d < 160 ? .7 : 0);
@@ -670,7 +694,7 @@
     app.className = m; $("panel").className = "glass " + m;
     if (m === "drive") {
       if (!R_().loop) { mode = "plan"; app.className = "plan"; $("panel").className = "glass plan"; toast("Add at least 2 stops first", true, 3000); return; }
-      sel = null; clearMarkers(); startGPS(); requestWake(); follow = true; haveCam = false; lap = 1; s = 0; seg = 0; off = false; vS = 0; sFix = 0; detour = null; detourBusy = false; offCnt = 0; aheadS = -1e9; saveDrive();
+      sel = null; clearMarkers(); startGPS(); requestWake(); follow = true; haveCam = false; lap = 0; s = 0; seg = 0; off = false; vS = 0; sFix = 0; detour = null; detourBusy = false; approach = false; offCnt = 0; offSince = 0; aheadS = -1e9; saveDrive();
       $("recenter").classList.remove("show");
       const l = locAt(0); if (!sim && !pos) { tgtLng = camLng = l.p[0]; tgtLat = camLat = l.p[1]; tgtBear = camBear = l.br; }
       if (pos && !sim) onFix(pos[0], pos[1], null, speed);
@@ -700,9 +724,9 @@
     const nm = nextMans();
     if (off && detour) {
       const M = detour.mans, k = M.findIndex(m => m.at >= detour.s - 14), th = $("then");
-      const cur2 = k < 0 ? { text: "Rejoin the loop", code: "S", d: Math.max(0, detour.len - detour.s) } : { text: M[k].text, code: M[k].code, d: Math.max(0, M[k].at - detour.s) };
+      const cur2 = k < 0 ? { text: approach ? "Continue to the route" : "Rejoin the loop", code: "S", d: Math.max(0, detour.len - detour.s) } : { text: M[k].text, code: M[k].code, d: Math.max(0, M[k].at - detour.s) };
       $("arrow").innerHTML = svg(cur2.code); $("dist").textContent = fmtDist(cur2.d); $("instr").textContent = cur2.text;
-      th.className = "show"; th.innerHTML = k >= 0 && k + 1 < M.length ? `Then <b>${esc(M[k + 1].text)}</b> in ${fmtDist(Math.max(0, M[k + 1].at - M[k].at))}` : "Then <b>you are back on the loop</b>";
+      th.className = "show"; th.innerHTML = k >= 0 && k + 1 < M.length ? `Then <b>${esc(M[k + 1].text)}</b> in ${fmtDist(Math.max(0, M[k + 1].at - M[k].at))}` : approach ? "Then <b>you reach the route</b>" : "Then <b>you are back on the loop</b>";
     } else if (nm) {
       $("arrow").innerHTML = svg(nm.m.code);
       $("dist").textContent = pos || sim ? fmtDist(nm.d) : "--";
@@ -710,8 +734,9 @@
       const th = $("then"); th.className = nm.many ? "show" : ""; th.innerHTML = nm.many ? `Then <b>${esc(nm.m2.text)}</b> in ${fmtDist(nm.d2)}` : "";
     }
     const left = Math.max(0, loop.len - s), mi = left / 1609.344;
-    $("lapN").textContent = lap; $("left").textContent = mi < 10 ? mi.toFixed(1) : Math.round(mi); const mph = Math.round(speed * 2.23694); $("spd").textContent = mph; showLimit(loop, mph);
+    $("lapN").textContent = Math.max(0, lap); $("left").textContent = mi < 10 ? mi.toFixed(1) : Math.round(mi); const mph = Math.round(speed * 2.23694); $("spd").textContent = mph; showLimit(loop, mph);
     if (!pos && !sim) toast(gpsMsg || "Waiting for GPS...", true);
+    else if (approach) toast(detour ? "Heading to the route. Follow the blue line." : "Finding the way to the route...", true);
     else if (off) toast(detour ? "Off route. Follow the blue line back to the loop." : "Off route. Finding the way back...", false);
     else if (gpsMsg) toast(gpsMsg, false);
     else $("alert").className = "";
@@ -754,6 +779,12 @@
     save(); refreshSel();
     if (curChanged) loadRoute();
     toast(add + upd + gone ? `Imported ${add} new${upd ? ", " + upd + " updated" : ""}${gone ? ", removed " + gone + " old" : ""}. Pick one from the route list.` : "Nothing new to import.", true, 6000);
+  };
+  $("logBtn").onclick = async () => {
+    const txt = JSON.stringify({ app: "Loop Assist", route: cur, cols: "time,lat,lng,acc,speed,heading,snapS,snapDist,s,off,lap", rows: dlog, loop: R_().loop ? { len: Math.round(R_().loop.len), geo: R_().loop.geo.map(g => [+g[0].toFixed(6), +g[1].toFixed(6)]), mans: R_().loop.mans.map(m => ({ at: Math.round(m.at), code: m.code, text: m.text })) } : null });
+    const f = new File([txt], "drive-log.json", { type: "application/json" });
+    try { if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: "Loop Assist drive log" }); return; } } catch { return; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = "drive-log.json"; a.click();
   };
   $("importBtn").onclick = () => $("importFile").click();
   $("importFile").onchange = async e => {
