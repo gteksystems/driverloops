@@ -119,7 +119,7 @@
   <div id="search">
     <div id="searchBox" class="glass">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-      <input id="q" type="search" placeholder="Search a street, intersection or address" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="Search for a street">
+      <input id="q" type="search" placeholder="Search, or type: right onto N 10th St from Cecil B Moore" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="Search for a street">
     </div>
     <div id="results" class="glass"></div>
   </div>
@@ -306,6 +306,9 @@
     map.addSource("route", { type: "geojson", data: emptyFC });
     map.addLayer({ id: "route-casing", type: "line", source: "route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 7, 18, 20] } });
     map.addLayer({ id: "route-line", type: "line", source: "route", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#2f8bff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 4, 18, 13] } });
+    map.addSource("ahead", { type: "geojson", data: emptyFC });
+    map.addLayer({ id: "ahead-casing", type: "line", source: "ahead", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 7, 18, 20] } });
+    map.addLayer({ id: "ahead-line", type: "line", source: "ahead", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#2f8bff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 4, 18, 13] } });
     drawRoute(); if (mode === "plan") fitRoute();
     updateMe(); if (!centeredOnce && pos && !R_().wps.length) { centeredOnce = true; map.jumpTo({ center: pos, zoom: 15.5 }); }
   });
@@ -342,6 +345,28 @@
     if (src) src.setData(loop ? { type: "Feature", geometry: { type: "LineString", coordinates: loop.geo }, properties: {} } : emptyFC);
     drawMarkers();
   };
+  // while driving: only the stretch ahead is bright blue; the rest of the loop is a faint thin line underneath
+  let aheadS = -1e9;
+  const setRouteStyle = driving => {
+    if (!mapReady) return;
+    map.setPaintProperty("route-casing", "line-opacity", driving ? 0 : 1);
+    map.setPaintProperty("route-line", "line-color", driving ? "#9db4d6" : "#2f8bff");
+    map.setPaintProperty("route-line", "line-opacity", driving ? .38 : 1);
+    map.setPaintProperty("route-line", "line-width", driving ? ["interpolate", ["linear"], ["zoom"], 12, 2, 18, 6] : ["interpolate", ["linear"], ["zoom"], 12, 4, 18, 13]);
+    if (!driving) { const a = map.getSource("ahead"); if (a) a.setData(emptyFC); aheadS = -1e9; }
+  };
+  const updateAhead = (force) => {
+    if (!mapReady || mode !== "drive" || !R_().loop) return;
+    if (!force && Math.abs(s - aheadS) < 6) return;
+    aheadS = s;
+    const loop = R_().loop, g = loop.geo, n = g.length - 1, L = loop.len, nm = nextMans();
+    const D = Math.max(500, Math.min(1400, nm ? nm.d + nm.d2 + 150 : 800)), end = Math.min(s + D, s + L);
+    const pts = [locAt(s).p];
+    for (let k = 1; k <= n; k++) { const c = loop.cum[k]; if (c > s && c < end) pts.push(g[k]); }
+    if (end > L) for (let k = 1; k <= n; k++) { const c = loop.cum[k] + L; if (c > L && c < end) pts.push(g[k]); }
+    pts.push(locAt(end > L ? end - L : end).p);
+    const a = map.getSource("ahead"); if (a && pts.length > 1) a.setData({ type: "Feature", geometry: { type: "LineString", coordinates: pts }, properties: {} });
+  };
   const fitRoute = () => {
     const w = R_().wps, g = R_().loop ? R_().loop.geo : w;
     if (!mapReady || !g.length) return;
@@ -370,11 +395,18 @@
       routing = Math.max(0, routing - 1); save(); drawRoute(); renderPlan();
     }, 500);
   };
-  const addStop = (lng, lat) => {
-    const w = R_().wps, p = [+lng.toFixed(6), +lat.toFixed(6)], at = sel != null ? sel + 1 : w.length;
-    w.splice(at, 0, p); sel = null; save(); computeRoute(); drawMarkers();
+  let lastAdd = null;
+  const addStops = list => {
+    const w = R_().wps, at = sel != null ? sel + 1 : w.length;
+    w.splice(at, 0, ...list.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]));
+    lastAdd = { at, n: list.length }; sel = null; save(); computeRoute(); drawMarkers();
   };
-  $("undoBtn").onclick = () => { const w = R_().wps; if (!w.length) return; w.pop(); sel = null; save(); computeRoute(); drawMarkers(); };
+  const addStop = (lng, lat) => addStops([[lng, lat]]);
+  $("undoBtn").onclick = () => {
+    const w = R_().wps; if (!w.length) return;
+    if (lastAdd && lastAdd.at + lastAdd.n <= w.length) w.splice(lastAdd.at, lastAdd.n); else w.pop();
+    lastAdd = null; sel = null; save(); computeRoute(); drawMarkers();
+  };
   $("delBtn").onclick = () => { if (sel == null) return; R_().wps.splice(sel, 1); sel = null; save(); computeRoute(); drawMarkers(); };
 
   // ------------------------------------------------------------ route progress (snap GPS to the loop)
@@ -428,7 +460,7 @@
       const nm = nextMans(), near = nm && nm.d < 160 ? .7 : 0;
       tgtZoom = 18.3 - Math.min(speed, 26) / 26 * 1.7 + near;
       if (!haveCam) { camLng = tgtLng; camLat = tgtLat; camBear = tgtBear; camZoom = tgtZoom; haveCam = true; }
-      renderDrive();
+      renderDrive(); updateAhead();
     }
   };
   // smooth camera + puck at display rate
@@ -481,9 +513,9 @@
       const l = locAt(0); if (!sim && !pos) { tgtLng = camLng = l.p[0]; tgtLat = camLat = l.p[1]; tgtBear = camBear = l.br; }
       if (pos && !sim) onFix(pos[0], pos[1], null, speed);
       else if (!pos && !sim) { map.jumpTo({ center: l.p, zoom: 16.5, pitch: 50, bearing: l.br }); }
-      updateMe(); renderDrive();
+      setRouteStyle(true); updateMe(); renderDrive(); updateAhead(true);
     } else {
-      stopSim(); if (puck) { puck.remove(); puck._added = false; }
+      setRouteStyle(false); stopSim(); if (puck) { puck.remove(); puck._added = false; }
       if (wake) { try { wake.release(); } catch {} wake = null; }
       map.easeTo({ pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: 400 }); drawMarkers(); fitRoute(); renderPlan(); updateMe();
     }
@@ -496,7 +528,7 @@
     $("arrow").innerHTML = svg("GO"); $("then").className = "";
     $("dist").textContent = n ? n + (n === 1 ? " stop" : " stops") : "Plan a loop";
     $("instr").textContent = rt.loop ? fmtDist(rt.loop.len) + " loop" : (n ? "Add one more stop" : "Tap the map to add stops");
-    $("planInfo").innerHTML = routing > 0 ? "Finding the roads..." : (routeErr ? esc(routeErr) : (rt.loop ? `${rt.loop.mans.length} turns<small>${esc(rt.loop.mans.slice(0, 3).map(m => m.text).join("  ·  "))}</small>` : "Tap each street you want the loop to use. The route follows the roads and joins back to stop 1."));
+    $("planInfo").innerHTML = routing > 0 ? "Finding the roads..." : (routeErr ? esc(routeErr) : (rt.loop ? `${rt.loop.mans.length} turns<small>${esc(rt.loop.mans.slice(0, 3).map(m => m.text).join("  ·  "))}</small>` : "Type a turn like \u201cright onto N 10th St from Cecil B Moore Ave\u201d, search a street, or tap the map. The route follows the roads and joins back to stop 1."));
     $("goBtn").disabled = !rt.loop; $("simBtn").disabled = !rt.loop;
     $("delBtn").hidden = sel == null; $("undoBtn").hidden = sel != null;
     $("chip").textContent = cur;
@@ -518,6 +550,88 @@
     else $("alert").className = "";
   };
 
+  // ------------------------------------------------------------ typed turns: "right onto N 10th St from Cecil B Moore Ave"
+  const SUF = { st: "street", ave: "avenue", av: "avenue", blvd: "boulevard", rd: "road", dr: "drive", ln: "lane", pl: "place", ct: "court", pkwy: "parkway", hwy: "highway", ter: "terrace", cir: "circle", sq: "square", aly: "alley", trl: "trail" };
+  const DIRW = { n: "north", s: "south", e: "east", w: "west" };
+  const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const nameRegex = txt => {
+    const toks = txt.replace(/[.,]/g, " ").trim().split(/\s+/).filter(Boolean);
+    let hasSuffix = false;
+    const parts = toks.map((t, i) => {
+      const l = t.toLowerCase();
+      if (i === 0 && toks.length > 1) {
+        const ab = DIRW[l] ? l : Object.keys(DIRW).find(k => DIRW[k] === l);
+        if (ab) return `(${ab}|${DIRW[ab]})\\.?`;
+      }
+      if (i === toks.length - 1 && toks.length > 1) {
+        const ab = SUF[l] ? l : Object.keys(SUF).find(k => SUF[k] === l);
+        if (ab) { hasSuffix = true; return `(${ab}|${SUF[ab]})\\.?`; }
+      }
+      return reEsc(t) + "\\.?";
+    });
+    return "^" + parts.join(" ") + (hasSuffix ? "$" : "( .*)?$");
+  };
+  const parseTurn = q => {
+    const s = q.trim().replace(/\s+/g, " ");
+    let m = /^(?:turn\s+)?(left|right|l|r)\s+(?:onto|on|to|into)\s+(.+?)\s+(?:from|off|off of|on|at|of)\s+(.+)$/i.exec(s);
+    if (m) return { turn: /^l/i.test(m[1]) ? "left" : "right", B: m[2], A: m[3] };
+    m = /^(.+?)\s*(?:,|;|>|->|then)\s*(?:turn\s+)?(left|right)\s+(?:onto|on|to|into)\s+(.+)$/i.exec(s);
+    if (m) return { turn: m[2].toLowerCase(), A: m[1], B: m[3] };
+    m = /^(.+?)\s+(?:&|and|@|at|\/)\s+(.+)$/i.exec(s);
+    if (m) return { turn: null, A: m[1], B: m[2] };
+    return null;
+  };
+  const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
+  const qlStr = x => '"' + x.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+  const fetchWays = async (reA, reB, c) => {
+    const q = `[out:json][timeout:20];(way["highway"]["name"~${qlStr(reA)},i](around:6000,${c[1]},${c[0]});way["highway"]["name"~${qlStr(reB)},i](around:6000,${c[1]},${c[0]}););out geom;`;
+    let lastErr;
+    for (const ep of OVERPASS) {
+      try { const r = await fetch(ep + "?data=" + encodeURIComponent(q)); if (!r.ok) throw new Error("HTTP " + r.status); return (await r.json()).elements || []; } catch (e) { lastErr = e; }
+    }
+    throw lastErr;
+  };
+  // point `meters` away from vertex k of a way, walking along it in direction dir (+1/-1); null if the way ends too soon
+  const walkAlong = (g, k, dir, meters) => {
+    let acc = 0, i = k;
+    while (i + dir >= 0 && i + dir < g.length) {
+      const a = [g[i].lon, g[i].lat], b = [g[i + dir].lon, g[i + dir].lat], l = dist(a, b);
+      if (acc + l >= meters) { const f = (meters - acc) / l; return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]; }
+      acc += l; i += dir;
+    }
+    return acc >= 8 ? [g[i].lon, g[i].lat] : null;
+  };
+  const spokes = (ways, jid, jpt, meters) => {   // points on the given ways, `meters` out from the junction, one per direction
+    const out = [];
+    ways.forEach(w => { const k = w.nodes.indexOf(jid); if (k < 0) return; [-1, 1].forEach(d => { const pt = walkAlong(w.geometry, k, d, meters); if (pt) out.push({ pt, h: bearing(jpt, pt) }); }); });
+    const uniq = []; out.forEach(o => { if (!uniq.some(u => Math.abs(angDiff(u.h, o.h)) < 12)) uniq.push(o); });
+    return uniq;
+  };
+  const runTurn = async parsed => {
+    toast("Finding the intersection...", true);
+    try {
+      const c = map.getCenter ? [map.getCenter().lng, map.getCenter().lat] : [-75.16, 39.95];
+      const reA = nameRegex(parsed.A), reB = nameRegex(parsed.B), rA = new RegExp(reA, "i"), rB = new RegExp(reB, "i");
+      const els = await fetchWays(reA, reB, c);
+      const A = els.filter(e => e.type === "way" && e.tags && rA.test(e.tags.name || "")), B = els.filter(e => e.type === "way" && e.tags && rB.test(e.tags.name || ""));
+      const idsB = new Set(); B.forEach(w => w.nodes.forEach(n => idsB.add(n)));
+      const junc = new Map(); A.forEach(w => w.nodes.forEach((n, k) => { if (idsB.has(n)) junc.set(n, [w.geometry[k].lon, w.geometry[k].lat]); }));
+      if (!junc.size) { toast(`Couldn't find where "${parsed.A}" meets "${parsed.B}" near the map. Move the map to that area and try again.`, false, 7000); return; }
+      const w0 = R_().wps, ref = sel != null ? w0[sel] : (w0.length ? w0[w0.length - 1] : (pos || c));
+      let jid = null, jpt = null, bd = Infinity; junc.forEach((pt, id) => { const d = dist(pt, ref); if (d < bd) { bd = d; jid = id; jpt = pt; } });
+      if (!parsed.turn) { addStops([jpt]); map.easeTo({ center: jpt, zoom: Math.max(map.getZoom(), 16), duration: 500 }); toast("Added the corner of " + parsed.A + " and " + parsed.B, true, 4000); return; }
+      const SP = 35, from = spokes(A, jid, jpt, SP), onto = spokes(B, jid, jpt, SP);
+      if (!from.length || !onto.length) { toast("That corner is too short to turn at. Try tapping the map there.", false, 6000); return; }
+      from.sort((a, b2) => dist(a.pt, ref) - dist(b2.pt, ref));
+      const ap = from[0], hin = bearing(ap.pt, jpt), sign = parsed.turn === "right" ? 1 : -1;
+      let ex = null, best = Infinity;
+      onto.forEach(o => { const a = angDiff(hin, o.h) * sign; const score = a > 10 ? Math.abs(a - 90) : 1000 - a; if (score < best) { best = score; ex = o; } });
+      addStops([ap.pt, ex.pt]);
+      map.easeTo({ center: jpt, zoom: Math.max(map.getZoom(), 16.5), duration: 500 });
+      toast(`Heading ${CARD[Math.round(hin / 45) % 8]} on ${parsed.A}, ${parsed.turn} onto ${parsed.B} (${CARD[Math.round(ex.h / 45) % 8]}). Undo removes it.`, true, 7000);
+    } catch (e) { toast("Couldn't look that up right now. Check the connection and try again.", false, 6000); }
+  };
+
   // ------------------------------------------------------------ typed street / address search
   const resBox = $("results"), qIn = $("q");
   let searchTimer = null, searchSeq = 0;
@@ -528,6 +642,8 @@
   };
   const showResults = (items, q) => {
     resBox.className = "glass show";
+    const tp = parseTurn(q);
+    if (tp) items = [{ kind: "turn", parsed: tp, l1: tp.turn ? `${tp.turn === "left" ? "Left" : "Right"} onto ${tp.B}` : `${tp.A} & ${tp.B}`, l2: tp.turn ? `driving on ${tp.A}. Tap to add this turn` : "Tap to add this corner" }, ...items];
     resBox.innerHTML = items.length ? items.map((it, i) => `<button data-i="${i}"><b>${esc(it.l1)}</b><small>${esc(it.l2)}</small></button>`).join("") : `<div class="none">No match for "${esc(q)}". Try an intersection like "Race St & N 18th St".</div>`;
     resBox._items = items;
   };
@@ -555,11 +671,12 @@
   });
   const pickResult = it => {
     if (!it) return;
+    if (it.kind === "turn") { qIn.value = ""; hideResults(); qIn.blur(); runTurn(it.parsed); return; }
     addStop(it.lng, it.lat); qIn.value = ""; hideResults(); qIn.blur();
     map.easeTo({ center: [it.lng, it.lat], zoom: Math.max(map.getZoom(), 15.5), duration: 500 });
   };
   resBox.addEventListener("click", e => { const b = e.target.closest("button[data-i]"); if (b && resBox._items) pickResult(resBox._items[+b.dataset.i]); });
-  qIn.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); if (resBox._items && resBox._items.length) pickResult(resBox._items[0]); else if (qIn.value.trim().length >= 3) doSearch(qIn.value.trim()); } });
+  qIn.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); const tp = parseTurn(qIn.value); if (tp) { qIn.value = ""; hideResults(); qIn.blur(); runTurn(tp); return; } if (resBox._items && resBox._items.length) pickResult(resBox._items[0]); else if (qIn.value.trim().length >= 3) doSearch(qIn.value.trim()); } });
 
   // ------------------------------------------------------------ routes menu, share, import
   const refreshSel = () => { $("routeSel").innerHTML = Object.keys(routes).map(n => `<option value="${esc(n)}"${n === cur ? " selected" : ""}>${esc(n)}</option>`).join(""); };
@@ -603,7 +720,7 @@
   importFromHash(); refreshSel(); applyNight(); renderPlan(); startGPS();
   if (!R_().loop && R_().wps.length > 1) computeRoute();
   window.addEventListener("hashchange", () => { if (importFromHash()) loadRoute(); });
-  window.__nav = { doSearch, pickResult, get s() { return { cur, mode, lap, s, seg, off, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
+  window.__nav = { runTurn, parseTurn, nameRegex, doSearch, pickResult, get s() { return { cur, mode, lap, s, seg, off, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
 })();
 </script>
 </body>
