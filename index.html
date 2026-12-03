@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0b0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Loop Nav</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#131a22; --panel2:#1b2430; --line:#2a3644;
+    --fg:#f3f6f9; --dim:#8fa1b3; --accent:#ffb020; --go:#2bd67b; --bad:#ff5a52; --blue:#4da3ff;
+    --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
+    --safe-l:env(safe-area-inset-left,0px); --safe-r:env(safe-area-inset-right,0px);
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);
+    font:16px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overscroll-behavior:none}
+  #app{height:100%;display:grid;grid-template-rows:auto auto 1fr auto;
+    padding:var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l)}
+  button,select,input{font:inherit;color:inherit}
+  button{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-height:44px;cursor:pointer}
+  button:active{filter:brightness(1.3)}
+  button.on{background:var(--accent);color:#1a1200;border-color:var(--accent);font-weight:700}
+  button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+
+  #top{display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+  #top select{flex:1;min-width:0;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px;min-height:44px}
+  .seg{display:flex}
+  .seg button{border-radius:0;min-width:64px}
+  .seg button:first-child{border-radius:10px 0 0 10px}
+  .seg button:last-child{border-radius:0 10px 10px 0;border-left:0}
+
+  #card{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;align-items:center;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);min-height:150px}
+  #arrow{width:104px;height:104px;display:grid;place-items:center;background:var(--bg);border-radius:18px;border:1px solid var(--line)}
+  #arrow svg{width:84px;height:84px;stroke:var(--fg);fill:none;stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+  #dist{font-size:clamp(40px,12vw,64px);font-weight:800;letter-spacing:-.02em;line-height:1;font-variant-numeric:tabular-nums}
+  #instr{font-size:clamp(20px,5.6vw,28px);font-weight:700;line-height:1.15;margin-top:4px;overflow-wrap:anywhere}
+  #then{grid-column:1/-1;color:var(--dim);font-size:17px;border-top:1px solid var(--line);padding-top:8px;overflow-wrap:anywhere}
+  #then b{color:var(--fg)}
+  #banner{display:none;grid-column:1/-1;background:var(--bad);color:#fff;font-weight:700;border-radius:8px;padding:8px 12px}
+  #banner.info{background:var(--blue);color:#001426}
+  #banner.show{display:block}
+
+  #mapwrap{position:relative;min-height:0}
+  #map{position:absolute;inset:0;background:#cfd8dc}
+  #map.night .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.78) contrast(.95)}
+  #recenter{position:absolute;right:12px;top:12px;z-index:500;width:48px;height:48px;border-radius:50%;padding:0;font-size:22px;display:none}
+  #recenter.show{display:block}
+  .wp span{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#1d2733;color:#fff;border:2px solid var(--accent);font:700 13px system-ui;box-shadow:0 1px 6px #0009}
+  .wp.sel span{background:var(--accent);color:#1a1200;transform:scale(1.25)}
+  .wp.next span{background:var(--go);border-color:#fff;color:#04210f;transform:scale(1.3)}
+  .wp.small span{width:22px;height:22px;font-size:11px}
+  .car svg{width:44px;height:44px;filter:drop-shadow(0 0 6px #4da3ffcc)}
+
+  #bar{background:var(--panel);border-top:1px solid var(--line);padding:8px 12px}
+  .row{display:flex;gap:8px;align-items:stretch;flex-wrap:wrap}
+  .row>*{flex:1 1 auto}
+  .stat{display:flex;flex-direction:column;justify-content:center;min-width:64px;text-align:center}
+  .stat small{color:var(--dim);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+  .stat b{font-size:22px;font-variant-numeric:tabular-nums}
+  #editbar,#drivebar{display:none;gap:8px}
+  #app.edit #editbar{display:grid;grid-template-columns:repeat(4,1fr)}
+  #app.edit #editbar button{padding:8px 4px;font-size:14px}
+  #app.drive #drivebar{display:grid;grid-template-columns:repeat(3,1fr)}
+
+  #sheet{position:absolute;left:0;right:0;bottom:0;z-index:600;background:var(--panel);border-top:1px solid var(--line);padding:12px;display:none;box-shadow:0 -8px 24px #0008}
+  #sheet.show{display:block}
+  #sheet h3{margin:0 0 8px;font-size:15px;color:var(--dim);font-weight:600;display:flex;justify-content:space-between;gap:8px}
+  .turns{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+  .turns button{padding:6px 2px;display:grid;place-items:center;gap:2px;font-size:11px;min-height:62px}
+  .turns svg{width:30px;height:30px;stroke:currentColor;fill:none;stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+  #street{width:100%;margin:10px 0;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;min-height:46px}
+
+  dialog{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:14px;padding:16px;width:min(92vw,440px)}
+  dialog::backdrop{background:#000a}
+  dialog h2{margin:0 0 10px;font-size:18px}
+  dialog input[type=text]{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;margin:6px 0 10px}
+  .stack{display:grid;gap:8px}
+  .hint{color:var(--dim);font-size:14px}
+  .danger{border-color:var(--bad);color:var(--bad)}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div id="app" class="edit">
+  <div id="top">
+    <select id="routeSel" aria-label="Route"></select>
+    <button id="newBtn" aria-label="New route">+</button>
+    <div class="seg" role="group" aria-label="Mode">
+      <button id="modeEdit" class="on">Edit</button>
+      <button id="modeDrive">Drive</button>
+    </div>
+    <button id="menuBtn" aria-label="Route menu">&#8943;</button>
+  </div>
+
+  <div id="card">
+    <div id="arrow"></div>
+    <div><div id="dist">--</div><div id="instr"></div></div>
+    <div id="then"></div>
+    <div id="banner"></div>
+  </div>
+
+  <div id="mapwrap">
+    <div id="map"></div>
+    <button id="recenter" aria-label="Recenter on car">&#9678;</button>
+    <div id="sheet">
+      <h3><span id="sheetTitle"></span><span id="autoTag"></span></h3>
+      <div class="turns" id="turnBtns"></div>
+      <input id="street" type="text" placeholder="Street you turn onto (optional)" autocomplete="off">
+      <div class="row">
+        <button id="autoBtn">Auto turn</button>
+        <button id="delPt" class="danger">Delete point</button>
+        <button id="doneBtn" class="on">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="bar">
+    <div class="row" id="editbar">
+      <button id="undoBtn">Undo</button>
+      <button id="hereBtn">+ Here</button>
+      <button id="simBtn">Simulate</button>
+      <button id="nightBtn">Night map</button>
+    </div>
+    <div class="row" id="drivebar">
+      <div class="stat"><small>Lap</small><b id="lapN">1</b></div>
+      <div class="stat"><small>Turn</small><b id="stopN">-</b></div>
+      <div class="stat"><small>Speed</small><b id="spd">0</b></div>
+      <button id="backBtn" aria-label="Previous turn">&lsaquo; Back</button>
+      <button id="skipBtn" aria-label="Skip turn">Skip &rsaquo;</button>
+      <button id="syncBtn">Re-sync</button>
+    </div>
+  </div>
+</div>
+
+<dialog id="menu">
+  <h2>Route</h2>
+  <div class="stack">
+    <label class="hint" for="nameIn">Name</label>
+    <input id="nameIn" type="text" autocomplete="off">
+    <button id="renameBtn">Save name</button>
+    <button id="shareBtn">Share link</button>
+    <input id="linkOut" type="text" readonly hidden aria-label="Share link">
+    <p class="hint" id="shareMsg" hidden></p>
+    <button id="clearBtn" class="danger">Clear all points</button>
+    <button id="delBtn" class="danger">Delete route</button>
+    <button id="closeMenu">Close</button>
+  </div>
+</dialog>
+
+<dialog id="newDlg">
+  <h2>New route</h2>
+  <label class="hint" for="newName">Name</label>
+  <input id="newName" type="text" autocomplete="off" placeholder="e.g. Route 407 leg 1">
+  <div class="row"><button id="newCancel">Cancel</button><button id="newOk" class="on">Create</button></div>
+</dialog>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(() => {
+  "use strict";
+  // ------------------------------------------------------------------ helpers
+  const $ = id => document.getElementById(id);
+  const R = Math.PI / 180;
+  const dist = (a, b) => {
+    const dLa = (b.lat - a.lat) * R, dLo = (b.lng - a.lng) * R;
+    const x = Math.sin(dLa / 2) ** 2 + Math.cos(a.lat * R) * Math.cos(b.lat * R) * Math.sin(dLo / 2) ** 2;
+    return 12742000 * Math.asin(Math.sqrt(x));
+  };
+  const bearing = (a, b) => {
+    const y = Math.sin((b.lng - a.lng) * R) * Math.cos(b.lat * R);
+    const x = Math.cos(a.lat * R) * Math.sin(b.lat * R) - Math.sin(a.lat * R) * Math.cos(b.lat * R) * Math.cos((b.lng - a.lng) * R);
+    return (Math.atan2(y, x) / R + 360) % 360;
+  };
+  const segDist = (a, b, p) => {            // meters from p to segment a-b, plus fraction t
+    const k = Math.cos(a.lat * R) * 111320, m = 110540;
+    const bx = (b.lng - a.lng) * k, by = (b.lat - a.lat) * m, px = (p.lng - a.lng) * k, py = (p.lat - a.lat) * m;
+    const bb = bx * bx + by * by, t = bb > 0 ? Math.max(0, Math.min(1, (px * bx + py * by) / bb)) : 0;
+    return { d: Math.hypot(px - t * bx, py - t * by), t };
+  };
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmtDist = m => {
+    const ft = m * 3.28084;
+    if (ft < 1000) return (ft < 100 ? Math.round(ft / 5) * 5 : Math.round(ft / 10) * 10) + " ft";
+    const mi = m / 1609.344;
+    return (mi < 10 ? mi.toFixed(2) : mi.toFixed(1)) + " mi";
+  };
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  };
+
+  // ------------------------------------------------------------------ turns
+  const TURNS = {
+    L:  { label: "Left",       verb: "Turn left",        svg: '<path d="M42 56V34a10 10 0 0 0-10-10H18"/><polyline points="28,14 18,24 28,34"/>' },
+    SL: { label: "Bear L",     verb: "Bear left",        svg: '<path d="M38 56V44L19 19"/><polyline points="31,19 19,19 19,31"/>' },
+    S:  { label: "Straight",   verb: "Continue straight",svg: '<path d="M32 56V12"/><polyline points="18,26 32,10 46,26"/>' },
+    SR: { label: "Bear R",     verb: "Bear right",       svg: '<path d="M26 56V44L45 19"/><polyline points="33,19 45,19 45,31"/>' },
+    R:  { label: "Right",      verb: "Turn right",       svg: '<path d="M22 56V34a10 10 0 0 1 10-10H46"/><polyline points="36,14 46,24 36,34"/>' },
+    U:  { label: "U-turn",     verb: "Make a U-turn",    svg: '<path d="M42 56V28a10 10 0 0 0-20 0V40"/><polyline points="14,32 22,42 30,32"/>' },
+  };
+  const ORDER = ["L", "SL", "S", "SR", "R", "U"];
+  const icon = (code, extra = "") => `<svg viewBox="0 0 64 64" ${extra}>${TURNS[code].svg}</svg>`;
+  const instr = p => TURNS[p.t].verb + (p.s ? (p.t === "S" ? " on " : " onto ") + p.s : "");
+  const autoTurn = (prev, p, next) => {
+    const d = ((bearing(p, next) - bearing(prev, p) + 540) % 360) - 180;   // + = right
+    const a = Math.abs(d);
+    if (a < 22) return "S";
+    if (a < 55) return d > 0 ? "SR" : "SL";
+    if (a < 150) return d > 0 ? "R" : "L";
+    return "U";
+  };
+
+  // ------------------------------------------------------------------ state
+  let routes = store.get("loopnav:routes", {});
+  let cur = store.get("loopnav:cur", null);
+  if (!cur || !routes[cur]) cur = Object.keys(routes)[0] || null;
+  if (!cur) { cur = "My loop"; routes[cur] = { pts: [] }; }
+  let mode = "edit", sel = null, idx = 0, lap = 1, visited = 0, minD = Infinity;
+  let pos = null, heading = 0, speed = 0, lastFix = null, follow = true, night = store.get("loopnav:night", false);
+  let sim = null, watchId = null, gpsMsg = "", wake = null;
+  const pts = () => routes[cur].pts;
+  const save = () => { store.set("loopnav:routes", routes); store.set("loopnav:cur", cur); };
+
+  const recomputeAuto = () => {
+    const P = pts(), n = P.length;
+    if (n < 2) { P.forEach(p => { if (!p.m) p.t = "S"; }); return; }
+    P.forEach((p, i) => { if (!p.m) p.t = autoTurn(P[(i - 1 + n) % n], p, P[(i + 1) % n]); });
+  };
+  const loopLen = () => { const P = pts(); let s = 0; for (let i = 0; i < P.length; i++) s += dist(P[i], P[(i + 1) % P.length]); return P.length > 1 ? s : 0; };
+  const offRouteM = p => {
+    const P = pts(); let best = Infinity;
+    for (let i = 0; i < P.length; i++) best = Math.min(best, segDist(P[i], P[(i + 1) % P.length], p).d);
+    return best;
+  };
+
+  // ------------------------------------------------------------------ map
+  const map = L.map("map", { zoomControl: false, attributionControl: true }).setView([39.9526, -75.1652], 15);
+  // Free tile sources, tried in order. If one keeps failing, the next one takes over.
+  const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
+  const PROVIDERS = [
+    { name: "Esri", attr: "Tiles &copy; Esri",
+      day: [ESRI + "World_Street_Map/MapServer/tile/{z}/{y}/{x}"],
+      night: [ESRI + "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", ESRI + "Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"], filterNight: false },
+    { name: "OpenStreetMap", attr: "&copy; OpenStreetMap",
+      day: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], night: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], filterNight: true },
+  ];
+  let provIdx = 0, tileLayers = [], tileFails = 0, tileMsg = "";
+  const setTiles = () => {
+    tileLayers.forEach(t => map.removeLayer(t)); tileLayers = []; tileFails = 0;
+    const pv = PROVIDERS[provIdx], urls = night ? pv.night : pv.day;
+    $("map").classList.toggle("night", night && pv.filterNight);
+    urls.forEach((u, i) => {
+      const t = L.tileLayer(u, { maxZoom: 19, maxNativeZoom: 19, attribution: i === 0 ? pv.attr : "" });
+      t.on("tileerror", () => {
+        if (++tileFails < 6) return;
+        if (provIdx < PROVIDERS.length - 1) { provIdx++; setTiles(); }
+        else { tileMsg = "Map pictures cannot load here. Open this page in Chrome from its web address."; render(); }
+      });
+      t.on("tileload", () => { tileFails = 0; if (tileMsg) { tileMsg = ""; render(); } });
+      t.addTo(map); tileLayers.push(t);
+    });
+  };
+  const layer = L.layerGroup().addTo(map);
+  let carMarker = null;
+  const applyNight = () => { $("nightBtn").classList.toggle("on", night); setTiles(); };
+
+  const drawRoute = () => {
+    layer.clearLayers();
+    const P = pts();
+    if (P.length > 1) {
+      L.polyline(P.map(p => [p.lat, p.lng]), { color: "#ffb020", weight: 6, opacity: .95 }).addTo(layer);
+      L.polyline([[P[P.length - 1].lat, P[P.length - 1].lng], [P[0].lat, P[0].lng]], { color: "#ffb020", weight: 4, opacity: .6, dashArray: "6 10" }).addTo(layer);
+    }
+    P.forEach((p, i) => {
+      const cls = "wp" + (mode === "edit" && sel === i ? " sel" : "") + (mode === "drive" ? (i === idx ? " next" : " small") : "");
+      const m = L.marker([p.lat, p.lng], { icon: L.divIcon({ className: cls, html: `<span>${i + 1}</span>`, iconSize: [30, 30], iconAnchor: [15, 15] }), draggable: mode === "edit", keyboard: false });
+      m.on("click", () => { if (mode === "edit") select(i); });
+      m.on("dragend", () => { const ll = m.getLatLng(); p.lat = ll.lat; p.lng = ll.lng; recomputeAuto(); save(); drawRoute(); render(); });
+      m.addTo(layer);
+    });
+  };
+  const carSvg = '<svg viewBox="-22 -22 44 44"><circle r="16" fill="#4da3ff33" stroke="#4da3ff" stroke-width="2"/><g class="rot"><path d="M0-14L10 11 0 6-10 11Z" fill="#4da3ff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></g></svg>';
+  const placeCar = () => {
+    if (!pos) return;
+    if (!carMarker) carMarker = L.marker([pos.lat, pos.lng], { icon: L.divIcon({ className: "car", html: carSvg, iconSize: [44, 44], iconAnchor: [22, 22] }), zIndexOffset: 1000, interactive: false }).addTo(map);
+    else carMarker.setLatLng([pos.lat, pos.lng]);
+    const el = carMarker.getElement && carMarker.getElement();
+    const g = el && el.querySelector(".rot"); if (g) g.setAttribute("transform", `rotate(${heading})`);
+    if (follow && mode === "drive") map.panTo([pos.lat, pos.lng], { animate: true, duration: .25 });
+  };
+  map.on("dragstart", () => { follow = false; $("recenter").classList.add("show"); });
+  $("recenter").onclick = () => { follow = true; $("recenter").classList.remove("show"); if (pos) map.setView([pos.lat, pos.lng], Math.max(map.getZoom(), 17)); };
+  map.on("click", e => { if (mode === "edit") addPoint(e.latlng.lat, e.latlng.lng); });
+  const fitRoute = () => { const P = pts(); if (P.length) map.fitBounds(P.map(p => [p.lat, p.lng]), { padding: [40, 40], maxZoom: 18 }); };
+
+  // ------------------------------------------------------------------ editing
+  const addPoint = (lat, lng) => {
+    const P = pts(), p = { lat: +lat.toFixed(6), lng: +lng.toFixed(6), t: "S", s: "", m: 0 };
+    const at = sel != null ? sel + 1 : P.length;
+    P.splice(at, 0, p); sel = at;
+    recomputeAuto(); save(); drawRoute(); openSheet(); render();
+  };
+  const select = i => { sel = i; drawRoute(); openSheet(); };
+  const openSheet = () => {
+    const P = pts(), p = P[sel];
+    if (!p) { $("sheet").classList.remove("show"); return; }
+    $("sheet").classList.add("show");
+    $("sheetTitle").textContent = `Point ${sel + 1} of ${P.length}`;
+    $("autoTag").textContent = p.m ? "manual turn" : "auto turn";
+    $("turnBtns").innerHTML = ORDER.map(c => `<button data-t="${c}" class="${p.t === c ? "on" : ""}" aria-label="${TURNS[c].verb}">${icon(c)}<span>${TURNS[c].label}</span></button>`).join("");
+    $("street").value = p.s || "";
+  };
+  $("turnBtns").addEventListener("click", e => {
+    const b = e.target.closest("button[data-t]"); if (!b || sel == null) return;
+    const p = pts()[sel]; p.t = b.dataset.t; p.m = 1; save(); openSheet(); render();
+  });
+  $("street").addEventListener("input", () => { if (sel == null) return; pts()[sel].s = $("street").value.trim(); save(); render(); });
+  $("autoBtn").onclick = () => { if (sel == null) return; pts()[sel].m = 0; recomputeAuto(); save(); openSheet(); render(); };
+  $("delPt").onclick = () => { if (sel == null) return; pts().splice(sel, 1); sel = null; recomputeAuto(); save(); $("sheet").classList.remove("show"); drawRoute(); render(); };
+  $("doneBtn").onclick = () => { sel = null; $("sheet").classList.remove("show"); drawRoute(); };
+  $("undoBtn").onclick = () => { if (!pts().length) return; pts().pop(); sel = null; recomputeAuto(); save(); $("sheet").classList.remove("show"); drawRoute(); render(); };
+  $("hereBtn").onclick = () => { startGPS(); if (pos) addPoint(pos.lat, pos.lng); else showBanner("Waiting for GPS...", true); };
+  $("nightBtn").onclick = () => { night = !night; store.set("loopnav:night", night); applyNight(); };
+
+  // ------------------------------------------------------------------ routes / menu
+  const refreshSel = () => { $("routeSel").innerHTML = Object.keys(routes).map(n => `<option value="${esc(n)}"${n === cur ? " selected" : ""}>${esc(n)}</option>`).join(""); };
+  $("routeSel").onchange = () => { cur = $("routeSel").value; save(); sel = null; resetProgress(); $("sheet").classList.remove("show"); drawRoute(); fitRoute(); render(); };
+  $("newBtn").onclick = () => { $("newName").value = ""; $("newDlg").showModal(); };
+  $("newCancel").onclick = () => $("newDlg").close();
+  $("newOk").onclick = () => {
+    let n = $("newName").value.trim() || "New route", base = n, k = 2;
+    while (routes[n]) n = `${base} (${k++})`;
+    routes[n] = { pts: [] }; cur = n; sel = null; save(); refreshSel(); resetProgress(); drawRoute(); render(); $("newDlg").close();
+  };
+  let armClear = false, armDel = false;
+  $("menuBtn").onclick = () => {
+    $("nameIn").value = cur; $("linkOut").hidden = true; $("shareMsg").hidden = true;
+    armClear = armDel = false; $("clearBtn").textContent = "Clear all points"; $("delBtn").textContent = "Delete route";
+    $("menu").showModal();
+  };
+  $("closeMenu").onclick = () => $("menu").close();
+  $("renameBtn").onclick = () => {
+    const n = $("nameIn").value.trim(); if (!n || n === cur || routes[n]) return;
+    routes[n] = routes[cur]; delete routes[cur]; cur = n; save(); refreshSel();
+  };
+  $("clearBtn").onclick = () => {
+    if (!armClear) { armClear = true; $("clearBtn").textContent = "Tap again to clear all points"; return; }
+    routes[cur].pts = []; sel = null; save(); $("menu").close(); $("sheet").classList.remove("show"); resetProgress(); drawRoute(); render();
+  };
+  $("delBtn").onclick = () => {
+    if (!armDel) { armDel = true; $("delBtn").textContent = "Tap again to delete this route"; return; }
+    delete routes[cur]; if (!Object.keys(routes).length) routes["My loop"] = { pts: [] };
+    cur = Object.keys(routes)[0]; sel = null; save(); refreshSel(); $("menu").close(); resetProgress(); drawRoute(); fitRoute(); render();
+  };
+  const b64 = s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64 = s => decodeURIComponent(escape(atob(s.replace(/-/g, "+").replace(/_/g, "/"))));
+  const encodeRoute = () => b64(JSON.stringify({ n: cur, p: pts().map(p => [p.lat, p.lng, p.t, p.s, p.m ? 1 : 0]) }));
+  $("shareBtn").onclick = async () => {
+    const url = location.origin + location.pathname + "#r=" + encodeRoute();
+    const out = $("linkOut"); out.hidden = false; out.value = url; out.focus(); out.select();
+    const msg = $("shareMsg"); msg.hidden = false;
+    try { await navigator.clipboard.writeText(url); msg.textContent = "Link copied. Send it to the driver; opening it loads this route."; }
+    catch { msg.textContent = "Select and copy the link above, then send it to the driver."; }
+    if (navigator.share) { try { await navigator.share({ title: "Loop Nav route: " + cur, url }); } catch {} }
+  };
+  const importFromHash = () => {
+    const m = /^#r=([\w-]+)$/.exec(location.hash); if (!m) return;
+    try {
+      const d = JSON.parse(unb64(m[1]));
+      const P = d.p.map(a => ({ lat: +a[0], lng: +a[1], t: TURNS[a[2]] ? a[2] : "S", s: String(a[3] || "").slice(0, 80), m: a[4] ? 1 : 0 }))
+        .filter(p => isFinite(p.lat) && isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180).slice(0, 400);
+      if (!P.length) return;
+      let n = String(d.n || "Shared route").slice(0, 60), base = n, k = 2;
+      while (routes[n]) n = `${base} (${k++})`;
+      routes[n] = { pts: P }; cur = n; save();
+      history.replaceState(null, "", location.pathname);
+      showBanner(`Loaded "${n}" (${P.length} turns) from link`, true, 6000);
+    } catch {}
+  };
+
+  // ------------------------------------------------------------------ GPS + simulation
+  const onFix = (lat, lng, hd, sp) => {
+    const t = Date.now(), np = { lat, lng };
+    if (pos && dist(pos, np) > 1) heading = bearing(pos, np);
+    if (hd != null && isFinite(hd) && sp > 1) heading = hd;
+    speed = sp != null && isFinite(sp) ? sp : (lastFix && pos ? dist(pos, np) / Math.max(.2, (t - lastFix) / 1000) : 0);
+    pos = np; lastFix = t; gpsMsg = "";
+    placeCar();
+    if (mode === "drive") advance();
+    render();
+  };
+  const startGPS = () => {
+    if (watchId != null || !("geolocation" in navigator)) { if (!("geolocation" in navigator)) gpsMsg = "GPS is not available in this browser"; return; }
+    watchId = navigator.geolocation.watchPosition(
+      g => { if (!sim) onFix(g.coords.latitude, g.coords.longitude, g.coords.heading, g.coords.speed); },
+      err => { gpsMsg = err.code === 1 ? "Location is blocked. Allow it in the browser settings." : "Waiting for GPS..."; render(); },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  };
+  const requestWake = async () => { try { if ("wakeLock" in navigator && !wake) { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => { wake = null; }); } } catch {} };
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && mode === "drive") requestWake(); });
+
+  $("simBtn").onclick = () => {
+    if (sim) { clearInterval(sim.t); sim = null; $("simBtn").classList.remove("on"); $("simBtn").textContent = "Simulate"; return; }
+    const P = pts(); if (P.length < 2) { showBanner("Add at least 2 points to simulate", true, 3000); return; }
+    const segs = [], cum = [0]; let tot = 0;
+    for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], l = dist(a, b); segs.push([a, b, l]); tot += l; cum.push(tot); }
+    let s = 0; const V = 13;                       // ~29 mph
+    sim = { t: setInterval(() => {
+      s = (s + V * .25) % tot;
+      let i = 0; while (i < segs.length - 1 && cum[i + 1] <= s) i++;
+      const [a, b, l] = segs[i], f = l ? (s - cum[i]) / l : 0;
+      onFix(a.lat + (b.lat - a.lat) * f, a.lng + (b.lng - a.lng) * f, bearing(a, b), V);
+    }, 250) };
+    $("simBtn").classList.add("on"); $("simBtn").textContent = "Stop sim";
+  };
+
+  // ------------------------------------------------------------------ drive logic
+  const ARRIVE_M = 25;
+  const resetProgress = () => { idx = 0; lap = 1; visited = 0; minD = Infinity; };
+  const syncNearest = () => {
+    const P = pts(); if (!pos || !P.length) return;
+    let bi = 0, bd = Infinity; P.forEach((p, i) => { const d = dist(pos, p); if (d < bd) { bd = d; bi = i; } });
+    idx = bd <= ARRIVE_M ? (bi + 1) % P.length : bi; minD = Infinity;
+  };
+  const advance = () => {
+    const P = pts(); if (P.length < 2 || !pos) return;
+    for (let guard = 0; guard < P.length; guard++) {
+      const d = dist(pos, P[idx]);
+      if (d < minD) minD = d;
+      const passed = minD < 45 && d > minD + 18;
+      if (d > ARRIVE_M && !passed) break;
+      idx = (idx + 1) % P.length; visited++; minD = Infinity;
+      if (idx === 0) lap++;
+    }
+  };
+  $("backBtn").onclick = () => { const n = pts().length; if (!n) return; if (idx === 0 && lap > 1) lap--; idx = (idx - 1 + n) % n; minD = Infinity; render(); drawRoute(); };
+  $("skipBtn").onclick = () => { const n = pts().length; if (!n) return; idx = (idx + 1) % n; if (idx === 0) lap++; minD = Infinity; render(); drawRoute(); };
+  $("syncBtn").onclick = () => { syncNearest(); render(); drawRoute(); };
+
+  // ------------------------------------------------------------------ modes
+  const setMode = m => {
+    mode = m; const app = $("app"); app.classList.toggle("edit", m === "edit"); app.classList.toggle("drive", m === "drive");
+    $("modeEdit").classList.toggle("on", m === "edit"); $("modeDrive").classList.toggle("on", m === "drive");
+    sel = null; $("sheet").classList.remove("show");
+    if (m === "drive") { startGPS(); requestWake(); follow = true; $("recenter").classList.remove("show"); resetProgress(); syncNearest(); if (pos) map.setView([pos.lat, pos.lng], 17); }
+    else if (wake) { try { wake.release(); } catch {} wake = null; }
+    drawRoute(); render(); setTimeout(() => map.invalidateSize(), 50);
+  };
+  $("modeEdit").onclick = () => setMode("edit");
+  $("modeDrive").onclick = () => setMode("drive");
+
+  // ------------------------------------------------------------------ render
+  let bannerTimer = null;
+  const showBanner = (txt, info = false, ms = 0) => {
+    const b = $("banner"); b.textContent = txt; b.className = "show" + (info ? " info" : "");
+    clearTimeout(bannerTimer); if (ms) bannerTimer = setTimeout(() => { b.className = ""; render(); }, ms);
+  };
+  const render = () => {
+    const P = pts(), n = P.length;
+    $("arrow").innerHTML = icon("S", ""); $("then").innerHTML = "";
+    let banner = null;
+    if (mode === "edit") {
+      $("arrow").innerHTML = n && sel != null ? icon(P[sel].t) : icon("S");
+      $("dist").textContent = n ? `${n} turn${n === 1 ? "" : "s"}` : "No route yet";
+      $("instr").textContent = n > 1 ? `${fmtDist(loopLen())} loop` : "Tap the map to add the first point";
+      $("then").innerHTML = n ? `Tap the map to add a point. Tap a point to set its turn. Drag a point to move it. The route loops back to point 1.` : `Tap each intersection where the driver turns or continues. Left, right and straight are picked for you from the shape of the route, and you can change any of them.`;
+    } else if (!n) {
+      $("dist").textContent = "No route"; $("instr").textContent = "Switch to Edit and add points";
+    } else if (n < 2) {
+      $("dist").textContent = "Need 2+"; $("instr").textContent = "Add at least two points";
+    } else {
+      const p = P[idx], q = P[(idx + 1) % n];
+      $("arrow").innerHTML = icon(p.t);
+      $("dist").textContent = pos ? fmtDist(dist(pos, p)) : "--";
+      $("instr").textContent = instr(p);
+      $("then").innerHTML = `Then <b>${esc(instr(q))}</b> in ${fmtDist(dist(p, q))}`;
+      if (!pos) banner = gpsMsg || "Waiting for GPS...";
+      else { const off = offRouteM(pos); if (off > 60) banner = `Off route: ${fmtDist(off)} from the loop. Tap Re-sync when you are back on it.`; }
+      if (gpsMsg && pos) banner = gpsMsg;
+      $("lapN").textContent = lap; $("stopN").textContent = `${idx + 1}/${n}`; $("spd").textContent = Math.round(speed * 2.23694);
+    }
+    if (!banner && tileMsg) banner = tileMsg;
+    const b = $("banner");
+    if (banner) { b.textContent = banner; b.className = "show"; }
+    else if (!bannerTimer || !b.classList.contains("info")) { b.className = ""; }
+    $("hereBtn").style.display = "";
+  };
+
+  // ------------------------------------------------------------------ boot
+  importFromHash(); recomputeAuto(); refreshSel(); applyNight(); drawRoute(); fitRoute(); render();
+  window.addEventListener("hashchange", () => { importFromHash(); refreshSel(); recomputeAuto(); drawRoute(); fitRoute(); render(); });
+  window.__loopnav = { get state() { return { cur, mode, idx, lap, visited, pos, pts: pts() }; }, setMode, addPoint, onFix };
+})();
+</script>
+</body>
+</html>
