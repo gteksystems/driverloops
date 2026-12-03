@@ -72,21 +72,8 @@
   /* top-left route chip */
   #chip{position:fixed;left:calc(12px + var(--sl));top:calc(var(--st) + 150px);z-index:20;border-radius:25px;height:50px;padding:0 16px;font-weight:700;max-width:50vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #app.drive #chip{display:none}
-  #app.plan #chip,#app.plan #fabs{top:calc(var(--st) + 206px)}
-  #app.drive #locate,#app.drive #search{display:none}
-  #search{position:fixed;left:calc(10px + var(--sl));right:calc(10px + var(--sr));top:calc(var(--st) + 128px);z-index:30}
-  #searchBox{display:flex;align-items:center;gap:10px;border-radius:24px;padding:0 16px;height:52px}
-  #searchBox svg{width:20px;height:20px;stroke:var(--dim);fill:none;stroke-width:2.2;stroke-linecap:round;flex:none}
-  #q{flex:1;min-width:0;background:transparent;border:0;outline:0;font-size:17px;height:100%;color:#fff}
-  #q::placeholder{color:var(--dim)}
-  #results{margin-top:6px;border-radius:20px;overflow:hidden;display:none}
-  #results.show{display:block}
-  #results button{display:block;width:100%;text-align:left;background:transparent;color:#fff;padding:11px 16px;border-top:1px solid var(--line)}
-  #results button:first-child{border-top:0}
-  #results button:active{background:rgba(255,255,255,.12)}
-  #results b{display:block;font-size:16px}
-  #results small{color:var(--dim);font-size:13px}
-  #results .none{padding:12px 16px;color:var(--dim)}
+  #app.plan #chip,#app.plan #fabs{top:calc(var(--st) + 132px)}
+  #app.drive #locate{display:none}
   .me{width:20px;height:20px;border-radius:50%;background:#2f8bff;border:3px solid #fff;box-shadow:0 0 0 8px rgba(47,139,255,.28),0 2px 8px rgba(0,0,0,.5)}
 
   /* markers */
@@ -116,13 +103,6 @@
   </div>
   <div id="alert"></div>
 
-  <div id="search">
-    <div id="searchBox" class="glass">
-      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-      <input id="q" type="search" placeholder="Search, or type: right onto N 10th St from Cecil B Moore" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="Search for a street">
-    </div>
-    <div id="results" class="glass"></div>
-  </div>
   <button id="chip" class="glass" aria-label="Routes">My loop</button>
   <div id="fabs">
     <button id="locate" class="fab glass" aria-label="Show my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
@@ -289,7 +269,7 @@
   if (!cur) { cur = "My loop"; routes[cur] = { wps: [], loop: null }; }
   let night = store.get("loopnav2:night", false);
   let mode = "plan", sel = null, follow = true, sim = null, watchId = null, wake = null;
-  let pos = null, speed = 0, lastFix = 0, gpsMsg = "";
+  let pos = null, speed = 0, lastFix = 0, gpsMsg = "", vS = 0, sFix = 0, lastUi = 0;
   let lap = 1, s = 0, seg = 0, off = false, routing = 0, routeErr = "";
   let camLng = 0, camLat = 0, camBear = 0, camZoom = 16, tgtLng = 0, tgtLat = 0, tgtBear = 0, tgtZoom = 17.5, haveCam = false;
   const R_ = () => routes[cur];
@@ -429,8 +409,8 @@
   };
   const nextMans = () => {
     const loop = R_().loop, M = loop.mans; if (!M.length) return null;
-    let k = M.findIndex(m => m.at >= s - 5); if (k < 0) k = 0;
-    const at = M[k].at >= s - 5 ? M[k].at : M[k].at + loop.len;
+    let k = M.findIndex(m => m.at >= s - 14); if (k < 0) k = 0;
+    const at = M[k].at >= s - 14 ? M[k].at : M[k].at + loop.len;
     const k2 = (k + 1) % M.length, at2 = k2 > k ? M[k2].at : M[k2].at + loop.len;
     return { m: M[k], d: Math.max(0, at - s), m2: M[k2], d2: Math.max(0, at2 - at), many: M.length > 1 };
   };
@@ -451,17 +431,30 @@
     updateMe();
     if (!centeredOnce && mapReady && mode === "plan" && !R_().wps.length) { centeredOnce = true; map.jumpTo({ center: pos, zoom: 15.5 }); }
     if (mode === "drive" && R_().loop) {
-      const sn = snap(np, haveCam ? seg : null), prevS = s;
-      seg = sn.i; s = sn.s; off = sn.d > 45;
-      const L = R_().loop.len;
-      if (s - prevS < -L / 2) lap++; else if (s - prevS > L / 2 && lap > 1) lap--;
-      const place = off ? np : locAt(s).p, br = off ? (hd != null && speed > 1.5 ? hd : tgtBear) : locAt(s).br;
-      tgtLng = place[0]; tgtLat = place[1]; tgtBear = br;
-      const nm = nextMans(), near = nm && nm.d < 160 ? .7 : 0;
-      tgtZoom = 18.3 - Math.min(speed, 26) / 26 * 1.7 + near;
-      if (!haveCam) { camLng = tgtLng; camLat = tgtLat; camBear = tgtBear; camZoom = tgtZoom; haveCam = true; }
+      if (acc != null && acc > 65 && haveCam) return;                        // ignore very poor fixes
+      const L = R_().loop.len, wrap = d => ((d + L / 2) % L + L) % L - L / 2;
+      vS += (speed - vS) * (haveCam ? .5 : 1);
+      // look for the car only just behind / ahead of where we think it is (stops jumping to a parallel or overlapping street)
+      let sn = haveCam ? snapNear(np, s - 25, s + Math.max(70, vS * 3 + 45)) : null;
+      if (!sn || sn.d > 40) { const full = snap(np, haveCam ? seg : null); if (!sn || full.d < sn.d - 12) sn = full; }
+      seg = sn.i; off = sn.d > 45;
+      if (!haveCam) { s = sn.s; sFix = sn.s; } else { sFix = s + wrap(sn.s - s); }
+      if (vS < .8 && Math.abs(sFix - s) < 5) sFix = s;                       // standing still: ignore GPS wobble
+      if (off) { tgtLng = np[0]; tgtLat = np[1]; tgtBear = hd != null && speed > 1.5 ? hd : tgtBear; }
+      if (!haveCam) { const l = locAt(s); tgtLng = l.p[0]; tgtLat = l.p[1]; tgtBear = l.br; camLng = tgtLng; camLat = tgtLat; camBear = tgtBear; camZoom = tgtZoom = 17.6; haveCam = true; }
       renderDrive(); updateAhead();
     }
+  };
+  // only look at loop segments near distance range [lo, hi] along the loop (wraps around the end)
+  const snapNear = (p, lo, hi) => {
+    const loop = R_().loop, g = loop.geo, n = g.length - 1, L = loop.len; let best = null;
+    for (let i = 0; i < n; i++) {
+      const ds = ((loop.cum[i] - s + L / 2) % L + L) % L - L / 2, segL = loop.cum[i + 1] - loop.cum[i];
+      if (ds + segL < lo - s || ds > hi - s) continue;
+      const sp = segProj(g[i], g[i + 1], p); if (!best || sp.d < best.d) best = { i, t: sp.t, d: sp.d };
+    }
+    if (best) best.s = loop.cum[best.i] + best.t * (loop.cum[best.i + 1] - loop.cum[best.i]);
+    return best;
   };
   // smooth camera + puck at display rate
   let lastFrame = 0;
@@ -469,7 +462,19 @@
     requestAnimationFrame(frame);
     if (mode !== "drive" || !haveCam || !mapReady) return;
     const dt = Math.min(.25, (ts - (lastFrame || ts)) / 1000); lastFrame = ts;
-    const k = 1 - Math.exp(-dt / .22), kb = 1 - Math.exp(-dt / .45);
+    const loop = R_().loop;
+    if (loop && !off) {
+      // glide along the loop at the car's speed between GPS fixes, easing toward where the latest fix says we are
+      const L = loop.len, age = Math.min(3, (Date.now() - lastFix) / 1000), v = vS < .8 ? 0 : vS;
+      const target = sFix + v * age, d = ((target - s + L / 2) % L + L) % L - L / 2;
+      s += v * dt + (d - v * dt) * (1 - Math.exp(-dt / .45));
+      if (s >= L) { s -= L; lap++; } else if (s < 0) { s += L; if (lap > 1) lap--; }
+      const a = locAt(s), b2 = locAt((s + 14) % L);
+      tgtLng = a.p[0]; tgtLat = a.p[1]; tgtBear = bearing(a.p, b2.p);
+      const nm = nextMans(); tgtZoom = 18.3 - Math.min(vS, 26) / 26 * 1.7 + (nm && nm.d < 160 ? .7 : 0);
+      if (ts - lastUi > 200) { lastUi = ts; renderDrive(); updateAhead(); }
+    }
+    const k = 1 - Math.exp(-dt / .12), kb = 1 - Math.exp(-dt / .3);
     camLng += (tgtLng - camLng) * k; camLat += (tgtLat - camLat) * k; camZoom += (tgtZoom - camZoom) * kb;
     camBear = (camBear + angDiff(camBear, tgtBear) * kb + 360) % 360;
     ensurePuck(); if (puck) { if (!puck._added) { puck.addTo(map); puck._added = true; } puck.setLngLat([camLng, camLat]); puck.setRotation(camBear); }
@@ -508,7 +513,7 @@
     app.className = m; $("panel").className = "glass " + m;
     if (m === "drive") {
       if (!R_().loop) { mode = "plan"; app.className = "plan"; $("panel").className = "glass plan"; toast("Add at least 2 stops first", true, 3000); return; }
-      sel = null; clearMarkers(); startGPS(); requestWake(); follow = true; haveCam = false; lap = 1; s = 0; seg = 0; off = false;
+      sel = null; clearMarkers(); startGPS(); requestWake(); follow = true; haveCam = false; lap = 1; s = 0; seg = 0; off = false; vS = 0; sFix = 0;
       $("recenter").classList.remove("show");
       const l = locAt(0); if (!sim && !pos) { tgtLng = camLng = l.p[0]; tgtLat = camLat = l.p[1]; tgtBear = camBear = l.br; }
       if (pos && !sim) onFix(pos[0], pos[1], null, speed);
@@ -528,7 +533,7 @@
     $("arrow").innerHTML = svg("GO"); $("then").className = "";
     $("dist").textContent = n ? n + (n === 1 ? " stop" : " stops") : "Plan a loop";
     $("instr").textContent = rt.loop ? fmtDist(rt.loop.len) + " loop" : (n ? "Add one more stop" : "Tap the map to add stops");
-    $("planInfo").innerHTML = routing > 0 ? "Finding the roads..." : (routeErr ? esc(routeErr) : (rt.loop ? `${rt.loop.mans.length} turns<small>${esc(rt.loop.mans.slice(0, 3).map(m => m.text).join("  ·  "))}</small>` : "Type a turn like \u201cright onto N 10th St from Cecil B Moore Ave\u201d, search a street, or tap the map. The route follows the roads and joins back to stop 1."));
+    $("planInfo").innerHTML = routing > 0 ? "Finding the roads..." : (routeErr ? esc(routeErr) : (rt.loop ? `${rt.loop.mans.length} turns<small>${esc(rt.loop.mans.slice(0, 3).map(m => m.text).join("  ·  "))}</small>` : "Tap the map to add the streets you want, in order. The route follows the roads and joins back to stop 1."));
     $("goBtn").disabled = !rt.loop; $("simBtn").disabled = !rt.loop;
     $("delBtn").hidden = sel == null; $("undoBtn").hidden = sel != null;
     $("chip").textContent = cur;
@@ -549,134 +554,6 @@
     else if (gpsMsg) toast(gpsMsg, false);
     else $("alert").className = "";
   };
-
-  // ------------------------------------------------------------ typed turns: "right onto N 10th St from Cecil B Moore Ave"
-  const SUF = { st: "street", ave: "avenue", av: "avenue", blvd: "boulevard", rd: "road", dr: "drive", ln: "lane", pl: "place", ct: "court", pkwy: "parkway", hwy: "highway", ter: "terrace", cir: "circle", sq: "square", aly: "alley", trl: "trail" };
-  const DIRW = { n: "north", s: "south", e: "east", w: "west" };
-  const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const nameRegex = txt => {
-    const toks = txt.replace(/[.,]/g, " ").trim().split(/\s+/).filter(Boolean);
-    let hasSuffix = false;
-    const parts = toks.map((t, i) => {
-      const l = t.toLowerCase();
-      if (i === 0 && toks.length > 1) {
-        const ab = DIRW[l] ? l : Object.keys(DIRW).find(k => DIRW[k] === l);
-        if (ab) return `(${ab}|${DIRW[ab]})\\.?`;
-      }
-      if (i === toks.length - 1 && toks.length > 1) {
-        const ab = SUF[l] ? l : Object.keys(SUF).find(k => SUF[k] === l);
-        if (ab) { hasSuffix = true; return `(${ab}|${SUF[ab]})\\.?`; }
-      }
-      return reEsc(t) + "\\.?";
-    });
-    return "^" + parts.join(" ") + (hasSuffix ? "$" : "( .*)?$");
-  };
-  const parseTurn = q => {
-    const s = q.trim().replace(/\s+/g, " ");
-    let m = /^(?:turn\s+)?(left|right|l|r)\s+(?:onto|on|to|into)\s+(.+?)\s+(?:from|off|off of|on|at|of)\s+(.+)$/i.exec(s);
-    if (m) return { turn: /^l/i.test(m[1]) ? "left" : "right", B: m[2], A: m[3] };
-    m = /^(.+?)\s*(?:,|;|>|->|then)\s*(?:turn\s+)?(left|right)\s+(?:onto|on|to|into)\s+(.+)$/i.exec(s);
-    if (m) return { turn: m[2].toLowerCase(), A: m[1], B: m[3] };
-    m = /^(.+?)\s+(?:&|and|@|at|\/)\s+(.+)$/i.exec(s);
-    if (m) return { turn: null, A: m[1], B: m[2] };
-    return null;
-  };
-  const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
-  const qlStr = x => '"' + x.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
-  const fetchWays = async (reA, reB, c) => {
-    const q = `[out:json][timeout:20];(way["highway"]["name"~${qlStr(reA)},i](around:6000,${c[1]},${c[0]});way["highway"]["name"~${qlStr(reB)},i](around:6000,${c[1]},${c[0]}););out geom;`;
-    let lastErr;
-    for (const ep of OVERPASS) {
-      try { const r = await fetch(ep + "?data=" + encodeURIComponent(q)); if (!r.ok) throw new Error("HTTP " + r.status); return (await r.json()).elements || []; } catch (e) { lastErr = e; }
-    }
-    throw lastErr;
-  };
-  // point `meters` away from vertex k of a way, walking along it in direction dir (+1/-1); null if the way ends too soon
-  const walkAlong = (g, k, dir, meters) => {
-    let acc = 0, i = k;
-    while (i + dir >= 0 && i + dir < g.length) {
-      const a = [g[i].lon, g[i].lat], b = [g[i + dir].lon, g[i + dir].lat], l = dist(a, b);
-      if (acc + l >= meters) { const f = (meters - acc) / l; return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]; }
-      acc += l; i += dir;
-    }
-    return acc >= 8 ? [g[i].lon, g[i].lat] : null;
-  };
-  const spokes = (ways, jid, jpt, meters) => {   // points on the given ways, `meters` out from the junction, one per direction
-    const out = [];
-    ways.forEach(w => { const k = w.nodes.indexOf(jid); if (k < 0) return; [-1, 1].forEach(d => { const pt = walkAlong(w.geometry, k, d, meters); if (pt) out.push({ pt, h: bearing(jpt, pt) }); }); });
-    const uniq = []; out.forEach(o => { if (!uniq.some(u => Math.abs(angDiff(u.h, o.h)) < 12)) uniq.push(o); });
-    return uniq;
-  };
-  const runTurn = async parsed => {
-    toast("Finding the intersection...", true);
-    try {
-      const c = map.getCenter ? [map.getCenter().lng, map.getCenter().lat] : [-75.16, 39.95];
-      const reA = nameRegex(parsed.A), reB = nameRegex(parsed.B), rA = new RegExp(reA, "i"), rB = new RegExp(reB, "i");
-      const els = await fetchWays(reA, reB, c);
-      const A = els.filter(e => e.type === "way" && e.tags && rA.test(e.tags.name || "")), B = els.filter(e => e.type === "way" && e.tags && rB.test(e.tags.name || ""));
-      const idsB = new Set(); B.forEach(w => w.nodes.forEach(n => idsB.add(n)));
-      const junc = new Map(); A.forEach(w => w.nodes.forEach((n, k) => { if (idsB.has(n)) junc.set(n, [w.geometry[k].lon, w.geometry[k].lat]); }));
-      if (!junc.size) { toast(`Couldn't find where "${parsed.A}" meets "${parsed.B}" near the map. Move the map to that area and try again.`, false, 7000); return; }
-      const w0 = R_().wps, ref = sel != null ? w0[sel] : (w0.length ? w0[w0.length - 1] : (pos || c));
-      let jid = null, jpt = null, bd = Infinity; junc.forEach((pt, id) => { const d = dist(pt, ref); if (d < bd) { bd = d; jid = id; jpt = pt; } });
-      if (!parsed.turn) { addStops([jpt]); map.easeTo({ center: jpt, zoom: Math.max(map.getZoom(), 16), duration: 500 }); toast("Added the corner of " + parsed.A + " and " + parsed.B, true, 4000); return; }
-      const SP = 35, from = spokes(A, jid, jpt, SP), onto = spokes(B, jid, jpt, SP);
-      if (!from.length || !onto.length) { toast("That corner is too short to turn at. Try tapping the map there.", false, 6000); return; }
-      from.sort((a, b2) => dist(a.pt, ref) - dist(b2.pt, ref));
-      const ap = from[0], hin = bearing(ap.pt, jpt), sign = parsed.turn === "right" ? 1 : -1;
-      let ex = null, best = Infinity;
-      onto.forEach(o => { const a = angDiff(hin, o.h) * sign; const score = a > 10 ? Math.abs(a - 90) : 1000 - a; if (score < best) { best = score; ex = o; } });
-      addStops([ap.pt, ex.pt]);
-      map.easeTo({ center: jpt, zoom: Math.max(map.getZoom(), 16.5), duration: 500 });
-      toast(`Heading ${CARD[Math.round(hin / 45) % 8]} on ${parsed.A}, ${parsed.turn} onto ${parsed.B} (${CARD[Math.round(ex.h / 45) % 8]}). Undo removes it.`, true, 7000);
-    } catch (e) { toast("Couldn't look that up right now. Check the connection and try again.", false, 6000); }
-  };
-
-  // ------------------------------------------------------------ typed street / address search
-  const resBox = $("results"), qIn = $("q");
-  let searchTimer = null, searchSeq = 0;
-  const labelOf = f => {
-    const p = f.properties || {}, l1 = p.name || [p.housenumber, p.street].filter(Boolean).join(" ") || "Place";
-    const l2 = [p.name && p.street ? p.street : "", p.city || p.district || p.county || "", p.state || ""].filter(Boolean).join(", ");
-    return { l1, l2 };
-  };
-  const showResults = (items, q) => {
-    resBox.className = "glass show";
-    const tp = parseTurn(q);
-    if (tp) items = [{ kind: "turn", parsed: tp, l1: tp.turn ? `${tp.turn === "left" ? "Left" : "Right"} onto ${tp.B}` : `${tp.A} & ${tp.B}`, l2: tp.turn ? `driving on ${tp.A}. Tap to add this turn` : "Tap to add this corner" }, ...items];
-    resBox.innerHTML = items.length ? items.map((it, i) => `<button data-i="${i}"><b>${esc(it.l1)}</b><small>${esc(it.l2)}</small></button>`).join("") : `<div class="none">No match for "${esc(q)}". Try an intersection like "Race St & N 18th St".</div>`;
-    resBox._items = items;
-  };
-  const hideResults = () => { resBox.className = "glass"; resBox._items = null; };
-  const doSearch = async q => {
-    const seq = ++searchSeq, c = map.getCenter(); let items = [];
-    try {
-      const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lat=${c.lat}&lon=${c.lng}`);
-      const j = await r.json();
-      items = (j.features || []).filter(f => f.geometry && f.geometry.coordinates).map(f => ({ ...labelOf(f), lng: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }));
-    } catch {}
-    if (!items.length) {
-      try {
-        const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(q)}&viewbox=${c.lng - .3},${c.lat + .3},${c.lng + .3},${c.lat - .3}`);
-        const j = await r.json();
-        items = j.map(x => ({ l1: x.name || String(x.display_name).split(",")[0], l2: String(x.display_name).split(",").slice(1, 4).join(",").trim(), lng: +x.lon, lat: +x.lat }));
-      } catch {}
-    }
-    if (seq === searchSeq) showResults(items, q);
-  };
-  qIn.addEventListener("input", () => {
-    clearTimeout(searchTimer); const q = qIn.value.trim();
-    if (q.length < 3) { searchSeq++; hideResults(); return; }
-    searchTimer = setTimeout(() => doSearch(q), 400);
-  });
-  const pickResult = it => {
-    if (!it) return;
-    if (it.kind === "turn") { qIn.value = ""; hideResults(); qIn.blur(); runTurn(it.parsed); return; }
-    addStop(it.lng, it.lat); qIn.value = ""; hideResults(); qIn.blur();
-    map.easeTo({ center: [it.lng, it.lat], zoom: Math.max(map.getZoom(), 15.5), duration: 500 });
-  };
-  resBox.addEventListener("click", e => { const b = e.target.closest("button[data-i]"); if (b && resBox._items) pickResult(resBox._items[+b.dataset.i]); });
-  qIn.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); const tp = parseTurn(qIn.value); if (tp) { qIn.value = ""; hideResults(); qIn.blur(); runTurn(tp); return; } if (resBox._items && resBox._items.length) pickResult(resBox._items[0]); else if (qIn.value.trim().length >= 3) doSearch(qIn.value.trim()); } });
 
   // ------------------------------------------------------------ routes menu, share, import
   const refreshSel = () => { $("routeSel").innerHTML = Object.keys(routes).map(n => `<option value="${esc(n)}"${n === cur ? " selected" : ""}>${esc(n)}</option>`).join(""); };
@@ -720,7 +597,7 @@
   importFromHash(); refreshSel(); applyNight(); renderPlan(); startGPS();
   if (!R_().loop && R_().wps.length > 1) computeRoute();
   window.addEventListener("hashchange", () => { if (importFromHash()) loadRoute(); });
-  window.__nav = { runTurn, parseTurn, nameRegex, doSearch, pickResult, get s() { return { cur, mode, lap, s, seg, off, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
+  window.__nav = { get s() { return { cur, mode, lap, s, seg, off, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
 })();
 </script>
 </body>
