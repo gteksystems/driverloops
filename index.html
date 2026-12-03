@@ -245,6 +245,63 @@
 
   // ------------------------------------------------------------ route building from an OSRM response
   // Returns a closed loop: geometry, cumulative distances and a list of maneuvers with their position along the loop.
+  // ---- a loop built from an EXACT recorded path (routes from the portal): the path is the route, turns are found from its shape
+  const fetchWays = async geo => {
+    let s0 = 90, w0 = 180, n0 = -90, e0 = -180;
+    geo.forEach(p => { s0 = Math.min(s0, p[1]); n0 = Math.max(n0, p[1]); w0 = Math.min(w0, p[0]); e0 = Math.max(e0, p[0]); });
+    const pad = .002, q = `[out:json][timeout:25];way["highway"]["name"](${(s0 - pad).toFixed(5)},${(w0 - pad).toFixed(5)},${(n0 + pad).toFixed(5)},${(e0 + pad).toFixed(5)});out tags geom;`;
+    for (const ep of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+      try {
+        const r = await fetch(ep + "?data=" + encodeURIComponent(q)); if (!r.ok) throw 0;
+        const els = (await r.json()).elements || [];
+        return els.filter(e => e.geometry && e.geometry.length > 1 && e.tags && e.tags.name).map(e => {
+          const g = e.geometry.map(x => [x.lon, x.lat]);
+          return { name: e.tags.name, g, bb: [Math.min(...g.map(x => x[0])), Math.min(...g.map(x => x[1])), Math.max(...g.map(x => x[0])), Math.max(...g.map(x => x[1]))] };
+        });
+      } catch {}
+    }
+    return null;
+  };
+  const trackLoop = (geo0, ways) => {
+    const geo = []; geo0.forEach(c => { const q = [+c[0].toFixed(6), +c[1].toFixed(6)]; if (!geo.length || dist(geo[geo.length - 1], q) >= 2) geo.push(q); });
+    if (dist(geo[geo.length - 1], geo[0]) > 1) geo.push(geo[0].slice()); else geo[geo.length - 1] = geo[0].slice();
+    const cum = [0]; for (let i = 1; i < geo.length; i++) cum.push(cum[i - 1] + dist(geo[i - 1], geo[i]));
+    const len = cum[cum.length - 1], n = geo.length - 1;
+    const posAt = sv => {   // position at distance sv along the (closed) loop
+      sv = ((sv % len) + len) % len; let lo = 0, hi = n - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (cum[m] <= sv) lo = m; else hi = m - 1; }
+      const l = cum[lo + 1] - cum[lo], f = l ? (sv - cum[lo]) / l : 0; return [geo[lo][0] + (geo[lo + 1][0] - geo[lo][0]) * f, geo[lo][1] + (geo[lo + 1][1] - geo[lo][1]) * f];
+    };
+    const nameAt = (pt, hd) => {   // street name under a point, travelling in direction hd
+      if (!ways) return null; let best = "", bd = 20;
+      ways.forEach(w => {
+        if (pt[0] < w.bb[0] - .0003 || pt[0] > w.bb[2] + .0003 || pt[1] < w.bb[1] - .0003 || pt[1] > w.bb[3] + .0003) return;
+        for (let k = 0; k < w.g.length - 1; k++) { const d = segProj(w.g[k], w.g[k + 1], pt).d; if (d >= bd) continue; const a = Math.abs(angDiff(hd, bearing(w.g[k], w.g[k + 1]))); if (a > 40 && a < 140) continue; bd = d; best = w.name; }
+      });
+      return best;
+    };
+    // heading change around every vertex, then keep the sharpest point of each turn
+    const cands = [];
+    for (let i = 0; i < n; i++) {
+      const c = cum[i], hb = bearing(posAt(c - 25), geo[i]), ha = bearing(geo[i], posAt(c + 25)), d = angDiff(hb, ha);
+      if (Math.abs(d) >= 35) cands.push({ c, d });
+    }
+    const groups = []; cands.forEach(x => { const g = groups[groups.length - 1]; if (g && Math.sign(g.d) === Math.sign(x.d) && x.c - g.last <= 45) { g.last = x.c; if (Math.abs(x.d) > Math.abs(g.d)) { g.c = x.c; g.d = x.d; } } else groups.push({ c: x.c, d: x.d, last: x.c }); });
+    if (groups.length > 1) { const f = groups[0], l = groups[groups.length - 1]; if (Math.sign(f.d) === Math.sign(l.d) && f.c + len - l.last <= 45) { if (Math.abs(f.d) > Math.abs(l.d)) { l.c = f.c; l.d = f.d; } groups.shift(); } }   // one turn straddling the start/finish
+    const mans = [];
+    groups.forEach(g => {
+      const pb = posAt(g.c - 6), pa = posAt(g.c + 6), hb = bearing(posAt(g.c - 32), pb), ha = bearing(pa, posAt(g.c + 32)), d = angDiff(hb, ha), a = Math.abs(d);
+      if (a < 38) return;
+      const nb = nameAt(posAt(g.c - 22), hb), na = nameAt(posAt(g.c + 22), ha);
+      const known = nb != null && na != null && nb && na;
+      if (known && nb.toLowerCase() === na.toLowerCase() && a < 75) return;     // same street, just a bend in the road
+      if (!known && a < 48) return;                                                // no street names available: only clear turns
+      const mod = modFromDelta(d); if (mod === "straight") return;
+      mans.push({ at: +(g.c).toFixed(1), type: "turn", mod, name: na || "", ba: ha, bb: hb, first: false });
+    });
+    mans.sort((a, b) => a.at - b.at); if (mans.length) mans[0].first = true;
+    mans.forEach(m => { m.text = instrText(m); m.code = modCode(m.mod); });
+    return { geo, cum, len, mans, noNames: !ways };
+  };
   const buildLoop = osrm => {
     const r = osrm.routes[0], geo = r.geometry.coordinates.map(c => [+c[0].toFixed(6), +c[1].toFixed(6)]);
     const cum = [0]; for (let i = 1; i < geo.length; i++) cum.push(cum[i - 1] + dist(geo[i - 1], geo[i]));
@@ -409,6 +466,20 @@
     routeTimer = setTimeout(async () => {
       if (routeAbort) routeAbort.abort();
       routeAbort = new AbortController();
+      if (rt.track && rt.track.length > 5) {
+        try {
+          let geo = rt.track.map(c => [+c[0], +c[1]]);
+          if (dist(geo[geo.length - 1], geo[0]) > 25) {                 // join the end of the path back to its start
+            const a = geo[geo.length - 1], b = geo[0];
+            const cj = await (await fetch(OSRM + `${a[0]},${a[1]};${b[0]},${b[1]}?overview=full&geometries=geojson&steps=false`, { signal: routeAbort.signal })).json();
+            if (cj.code !== "Ok" || !cj.routes || !cj.routes.length) throw new Error("close");
+            geo = geo.concat(cj.routes[0].geometry.coordinates.slice(1));
+          }
+          const ways = await fetchWays(geo);
+          rt.loop = trackLoop(geo, ways); routeErr = ""; scheduleOffline(); setTimeout(() => { fetchLimits(); ensureNames(); }, 1500);
+        } catch (e) { if (e.name === "AbortError") return; routeErr = "Could not build this route. Check the connection and pick it again."; }
+        routing = Math.max(0, routing - 1); save(); drawRoute(); renderPlan(); return;
+      }
       const pts = rt.wps.concat([rt.wps[0]]);
       const url = OSRM + pts.map(p => p[0] + "," + p[1]).join(";") + "?overview=full&geometries=geojson&steps=true&continue_straight=true";
       try {
@@ -669,8 +740,11 @@
       const w = (r && Array.isArray(r.w) ? r.w : []).map(p => [+p[0], +p[1]]).filter(p => isFinite(p[0]) && isFinite(p[1]) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90).slice(0, 100);
       if (w.length < 2) return;
       const n = String(r.n || "Route").slice(0, 80), ex = routes[n];
-      if (ex && JSON.stringify(ex.wps) === JSON.stringify(w)) return;
-      routes[n] = { wps: w, loop: null, imported: true }; ex ? upd++ : add++; if (n === cur) curChanged = true;
+      if (ex && !(r && r.t) && JSON.stringify(ex.wps) === JSON.stringify(w)) return;
+      const t = (r && Array.isArray(r.t) ? r.t : []).map(p => [+p[0], +p[1]]).filter(p => isFinite(p[0]) && isFinite(p[1]) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90).slice(0, 3000);
+      const track = t.length > 5 ? t : null;
+      if (ex && ex.track && track && ex.track.length === track.length && JSON.stringify(ex.track[0]) === JSON.stringify(track[0]) && JSON.stringify(ex.track[track.length - 1]) === JSON.stringify(track[track.length - 1])) return;
+      routes[n] = { wps: w, loop: null, imported: true, track }; ex ? upd++ : add++; if (n === cur) curChanged = true;
     });
     if ($("importReplace") && $("importReplace").checked) {       // keep only today's imported routes (routes you made yourself are never touched)
       const keep = new Set(list.map(r => String(r && r.n || "Route").slice(0, 80)));
@@ -750,6 +824,13 @@
       loop.lim = lim; loop.limTried = Date.now(); save();
     } catch {} finally { limBusy = false; }
   };
+  let namesBusy = false;
+  const ensureNames = async () => {
+    const rt = R_(), loop = rt.loop;
+    if (!loop || !loop.noNames || !rt.track || namesBusy || navigator.onLine === false) return;
+    namesBusy = true;
+    try { const ways = await fetchWays(loop.geo); if (ways && R_().loop === loop) { const nl = trackLoop(loop.geo, ways); loop.mans = nl.mans; loop.noNames = false; save(); if (mode === "plan") renderPlan(); } } catch {} finally { namesBusy = false; }
+  };
   let lastLim = 0, lastLimAt = 0;
   const segAt = (loop, sv) => { let lo = 0, hi = loop.geo.length - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (loop.cum[m] <= sv) lo = m; else hi = m - 1; } return lo; };
   const showLimit = (loop, mph) => {
@@ -800,9 +881,9 @@
 
   // ------------------------------------------------------------ boot
   importFromHash(); refreshSel(); applyNight(); renderPlan(); startGPS();
-  if (!R_().loop && R_().wps.length > 1) computeRoute(); else if (R_().loop) { scheduleOffline(); setTimeout(() => fetchLimits(), 2000); }
+  if (!R_().loop && R_().wps.length > 1) computeRoute(); else if (R_().loop) { scheduleOffline(); setTimeout(() => { fetchLimits(); ensureNames(); }, 2000); }
   window.addEventListener("hashchange", () => { if (importFromHash()) loadRoute(); });
-  window.__nav = { importRoutes, fetchLimits, parseMax, saveOffline, tileXY, get s() { return { cur, mode, lap, s, seg, off, detour, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
+  window.__nav = { trackLoop, importRoutes, fetchLimits, parseMax, saveOffline, tileXY, get s() { return { cur, mode, lap, s, seg, off, detour, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
 })();
 </script>
 </body>
