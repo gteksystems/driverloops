@@ -6,7 +6,11 @@
 <meta name="theme-color" content="#0d1117">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Loop Nav</title>
+<title>Loop Assist</title>
+<meta name="apple-mobile-web-app-title" content="Loop Assist">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <style>
   :root{
@@ -262,6 +266,28 @@
     return { geo, cum, len, mans };
   };
 
+  // A short temporary route from the car back onto the loop. Not saved; the loop itself is never edited.
+  const buildDetour = (osrm, hv) => {
+    const r = osrm.routes[0], geo = r.geometry.coordinates.map(c => [c[0], c[1]]);
+    const cum = [0]; for (let i = 1; i < geo.length; i++) cum.push(cum[i - 1] + dist(geo[i - 1], geo[i]));
+    const len = cum[cum.length - 1], mans = []; let acc = 0;
+    r.legs.forEach(leg => leg.steps.forEach(st => {
+      const m = st.maneuver; if (m.type === "arrive") return;
+      let mod = m.modifier, type = m.type; const nm = st.name || st.ref || "";
+      if (m.type === "depart" && hv != null) { mod = modFromDelta(angDiff(hv, m.bearing_after)); type = mod === "straight" ? "continue" : "turn"; }
+      const mm = { at: acc, type, mod, name: nm, ba: m.bearing_after, exit: m.exit };
+      mm.text = instrText(mm); mm.code = (type === "roundabout" || type === "rotary") ? "RB" : (mod ? modCode(mod) : "S");
+      mans.push(mm); acc += st.distance;
+    }));
+    const k = acc > 0 ? len / acc : 1; mans.forEach(m => { m.at = +(m.at * k).toFixed(1); });
+    return { geo, cum, len, mans, s: 0 };
+  };
+  const locAtG = (o, sv) => {
+    const g = o.geo, n = g.length - 1; let i = 0; while (i < n - 1 && o.cum[i + 1] <= sv) i++;
+    const l = o.cum[i + 1] - o.cum[i], f = l ? Math.min(1, Math.max(0, (sv - o.cum[i]) / l)) : 0;
+    return [g[i][0] + (g[i + 1][0] - g[i][0]) * f, g[i][1] + (g[i + 1][1] - g[i][1]) * f];
+  };
+
   // ------------------------------------------------------------ state
   let routes = store.get("loopnav2:routes", {});
   let cur = store.get("loopnav2:cur", null);
@@ -271,6 +297,10 @@
   let mode = "plan", sel = null, follow = true, sim = null, watchId = null, wake = null;
   let pos = null, speed = 0, lastFix = 0, gpsMsg = "", vS = 0, sFix = 0, lastUi = 0;
   let lap = 1, s = 0, seg = 0, off = false, routing = 0, routeErr = "";
+  let detour = null, detourBusy = false, detourAt = 0, offCnt = 0;
+  let resume = null, lastSave = 0, savedLap = 0;   // reopen straight into driving if the page is closed or reloaded mid-shift
+  { const r = store.get("loopnav2:drive", null); if (r && r.cur && Date.now() - r.at < 8 * 3600e3 && routes[r.cur] && routes[r.cur].loop && !/^#r=/.test(location.hash)) { resume = r; cur = r.cur; } }
+  const saveDrive = () => { savedLap = lap; lastSave = Date.now(); store.set("loopnav2:drive", { cur, lap, at: lastSave }); };   // temporary way back after a missed turn (the saved loop never changes)
   let camLng = 0, camLat = 0, camBear = 0, camZoom = 16, tgtLng = 0, tgtLat = 0, tgtBear = 0, tgtZoom = 17.5, haveCam = false;
   const R_ = () => routes[cur];
   const save = () => { store.set("loopnav2:routes", routes); store.set("loopnav2:cur", cur); };
@@ -290,6 +320,7 @@
     map.addLayer({ id: "ahead-casing", type: "line", source: "ahead", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 7, 18, 20] } });
     map.addLayer({ id: "ahead-line", type: "line", source: "ahead", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#2f8bff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 4, 18, 13] } });
     drawRoute(); if (mode === "plan") fitRoute();
+    if (resume) { const r = resume; resume = null; setMode("drive"); lap = r.lap || 1; saveDrive(); }
     updateMe(); if (!centeredOnce && pos && !R_().wps.length) { centeredOnce = true; map.jumpTo({ center: pos, zoom: 15.5 }); }
   });
   map.on("click", e => { if (mode === "plan") addStop(e.lngLat.lng, e.lngLat.lat); });
@@ -337,6 +368,10 @@
   };
   const updateAhead = (force) => {
     if (!mapReady || mode !== "drive" || !R_().loop) return;
+    if (off && detour) {
+      const pts = [locAtG(detour, detour.s)]; detour.geo.forEach((g, i) => { if (detour.cum[i] > detour.s) pts.push(g); });
+      const a = map.getSource("ahead"); if (a && pts.length > 1) a.setData({ type: "Feature", geometry: { type: "LineString", coordinates: pts }, properties: {} }); aheadS = -1e9; return;
+    }
     if (!force && Math.abs(s - aheadS) < 6) return;
     aheadS = s;
     const loop = R_().loop, g = loop.geo, n = g.length - 1, L = loop.len, nm = nextMans();
@@ -370,7 +405,7 @@
         const res = await fetch(url, { signal: routeAbort.signal });
         const j = await res.json();
         if (j.code !== "Ok" || !j.routes || !j.routes.length) throw new Error(j.message || j.code || "no route");
-        rt.loop = buildLoop(j); routeErr = "";
+        rt.loop = buildLoop(j); routeErr = ""; scheduleOffline();
       } catch (e) { if (e.name === "AbortError") return; routeErr = "Could not find a road route. Check the connection or move the stops closer to roads."; }
       routing = Math.max(0, routing - 1); save(); drawRoute(); renderPlan();
     }, 500);
@@ -437,13 +472,49 @@
       // look for the car only just behind / ahead of where we think it is (stops jumping to a parallel or overlapping street)
       let sn = haveCam ? snapNear(np, s - 25, s + Math.max(70, vS * 3 + 45)) : null;
       if (!sn || sn.d > 40) { const full = snap(np, haveCam ? seg : null); if (!sn || full.d < sn.d - 12) sn = full; }
-      seg = sn.i; off = sn.d > 45;
-      if (!haveCam) { s = sn.s; sFix = sn.s; } else { sFix = s + wrap(sn.s - s); }
+      seg = sn.i;
+      const rawOff = sn.d > 45, wasOff = off; offCnt = rawOff ? offCnt + 1 : 0; off = offCnt >= 3;
+      if (!haveCam) { s = sn.s; sFix = sn.s; }
+      else if (!rawOff && (wasOff || detour)) {                             // back on the loop: pick up where the car really is
+        if (sn.s < s && s - sn.s > L / 2) lap++;
+        s = sFix = sn.s; detour = null; aheadS = -1e9;
+      } else if (!rawOff) sFix = s + wrap(sn.s - s);
+      if (off) {
+        const now = Date.now();
+        if (detour) {
+          const dd = nearestOn(detour, np); detour.s = dd.s;
+          if (dd.d > 60 && !detourBusy && now - detourAt > 6000) startDetour(np, hd, sn);
+        } else if (!detourBusy && now - detourAt > 4000) startDetour(np, hd, sn);
+      }
       if (vS < .8 && Math.abs(sFix - s) < 5) sFix = s;                       // standing still: ignore GPS wobble
       if (off) { tgtLng = np[0]; tgtLat = np[1]; tgtBear = hd != null && speed > 1.5 ? hd : tgtBear; }
       if (!haveCam) { const l = locAt(s); tgtLng = l.p[0]; tgtLat = l.p[1]; tgtBear = l.br; camLng = tgtLng; camLat = tgtLat; camBear = tgtBear; camZoom = tgtZoom = 17.6; haveCam = true; }
       renderDrive(); updateAhead();
     }
+  };
+  const nearestOn = (o, p) => {
+    let best = null; for (let i = 0; i < o.geo.length - 1; i++) { const sp = segProj(o.geo[i], o.geo[i + 1], p); if (!best || sp.d < best.d) best = { i, t: sp.t, d: sp.d }; }
+    best.s = o.cum[best.i] + best.t * (o.cum[best.i + 1] - o.cum[best.i]); return best;
+  };
+  const startDetour = async (np, hd, sn) => {
+    detourBusy = true; detourAt = Date.now(); renderDrive();
+    try {
+      const loop = R_().loop, L = loop.len, hv = hd != null && speed > 2 ? Math.round(hd) : null;
+      const cands = [80, 350].map(o => locAt(((sn.s + o) % L + L) % L).p);
+      const get = async c => {
+        for (const useB of hv != null ? [true, false] : [false]) {
+          try {
+            const r = await fetch(OSRM + `${np[0]},${np[1]};${c[0]},${c[1]}?overview=full&geometries=geojson&steps=true` + (useB ? `&bearings=${hv},70;&radiuses=35;35` : ""));
+            const j = await r.json(); if (j.code === "Ok" && j.routes && j.routes[0]) return j;
+          } catch {}
+        }
+        return null;
+      };
+      const res = (await Promise.all(cands.map(get))).filter(Boolean);
+      if (!res.length || mode !== "drive" || !off) return;
+      res.sort((a, b) => a.routes[0].duration - b.routes[0].duration);
+      detour = buildDetour(res[0], hv); updateAhead(true);
+    } catch {} finally { detourBusy = false; renderDrive(); }
   };
   // only look at loop segments near distance range [lo, hi] along the loop (wraps around the end)
   const snapNear = (p, lo, hi) => {
@@ -472,6 +543,11 @@
       const a = locAt(s), b2 = locAt((s + 14) % L);
       tgtLng = a.p[0]; tgtLat = a.p[1]; tgtBear = bearing(a.p, b2.p);
       const nm = nextMans(); tgtZoom = 18.3 - Math.min(vS, 26) / 26 * 1.7 + (nm && nm.d < 160 ? .7 : 0);
+      if (ts - lastUi > 200) { lastUi = ts; renderDrive(); updateAhead(); if (lap !== savedLap || Date.now() - lastSave > 5000) saveDrive(); }
+    }
+    else if (off && pos && vS > 1.5) {
+      const age = Math.min(2, (Date.now() - lastFix) / 1000), dm = vS * age, rad = tgtBear * Math.PI / 180;
+      tgtLng = pos[0] + dm * Math.sin(rad) / (111320 * Math.cos(pos[1] * Math.PI / 180)); tgtLat = pos[1] + dm * Math.cos(rad) / 110540;
       if (ts - lastUi > 200) { lastUi = ts; renderDrive(); updateAhead(); }
     }
     const k = 1 - Math.exp(-dt / .12), kb = 1 - Math.exp(-dt / .3);
@@ -513,14 +589,14 @@
     app.className = m; $("panel").className = "glass " + m;
     if (m === "drive") {
       if (!R_().loop) { mode = "plan"; app.className = "plan"; $("panel").className = "glass plan"; toast("Add at least 2 stops first", true, 3000); return; }
-      sel = null; clearMarkers(); startGPS(); requestWake(); follow = true; haveCam = false; lap = 1; s = 0; seg = 0; off = false; vS = 0; sFix = 0;
+      sel = null; clearMarkers(); startGPS(); requestWake(); follow = true; haveCam = false; lap = 1; s = 0; seg = 0; off = false; vS = 0; sFix = 0; detour = null; detourBusy = false; offCnt = 0; aheadS = -1e9; saveDrive();
       $("recenter").classList.remove("show");
       const l = locAt(0); if (!sim && !pos) { tgtLng = camLng = l.p[0]; tgtLat = camLat = l.p[1]; tgtBear = camBear = l.br; }
       if (pos && !sim) onFix(pos[0], pos[1], null, speed);
       else if (!pos && !sim) { map.jumpTo({ center: l.p, zoom: 16.5, pitch: 50, bearing: l.br }); }
       setRouteStyle(true); updateMe(); renderDrive(); updateAhead(true);
     } else {
-      setRouteStyle(false); stopSim(); if (puck) { puck.remove(); puck._added = false; }
+      setRouteStyle(false); detour = null; off = false; store.set("loopnav2:drive", null); stopSim(); if (puck) { puck.remove(); puck._added = false; }
       if (wake) { try { wake.release(); } catch {} wake = null; }
       map.easeTo({ pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: 400 }); drawMarkers(); fitRoute(); renderPlan(); updateMe();
     }
@@ -541,7 +617,12 @@
   const renderDrive = () => {
     const loop = R_().loop; if (!loop) return;
     const nm = nextMans();
-    if (nm) {
+    if (off && detour) {
+      const M = detour.mans, k = M.findIndex(m => m.at >= detour.s - 14), th = $("then");
+      const cur2 = k < 0 ? { text: "Rejoin the loop", code: "S", d: Math.max(0, detour.len - detour.s) } : { text: M[k].text, code: M[k].code, d: Math.max(0, M[k].at - detour.s) };
+      $("arrow").innerHTML = svg(cur2.code); $("dist").textContent = fmtDist(cur2.d); $("instr").textContent = cur2.text;
+      th.className = "show"; th.innerHTML = k >= 0 && k + 1 < M.length ? `Then <b>${esc(M[k + 1].text)}</b> in ${fmtDist(Math.max(0, M[k + 1].at - M[k].at))}` : "Then <b>you are back on the loop</b>";
+    } else if (nm) {
       $("arrow").innerHTML = svg(nm.m.code);
       $("dist").textContent = pos || sim ? fmtDist(nm.d) : "--";
       $("instr").textContent = nm.m.text;
@@ -550,7 +631,7 @@
     const left = Math.max(0, loop.len - s), mi = left / 1609.344;
     $("lapN").textContent = lap; $("left").textContent = mi < 10 ? mi.toFixed(1) : Math.round(mi); $("spd").textContent = Math.round(speed * 2.23694);
     if (!pos && !sim) toast(gpsMsg || "Waiting for GPS...", true);
-    else if (off) toast("Off route. Head back to the blue line.", false);
+    else if (off) toast(detour ? "Off route. Follow the blue line back to the loop." : "Off route. Finding the way back...", false);
     else if (gpsMsg) toast(gpsMsg, false);
     else $("alert").className = "";
   };
@@ -578,7 +659,7 @@
     const msg = $("shareMsg"); msg.hidden = false;
     try { await navigator.clipboard.writeText(url); msg.textContent = "Link copied. Opening it on another phone loads this route."; }
     catch { msg.textContent = "Select and copy the link above, then send it."; }
-    if (navigator.share) { try { await navigator.share({ title: "Loop Nav: " + cur, url }); } catch {} }
+    if (navigator.share) { try { await navigator.share({ title: "Loop Assist: " + cur, url }); } catch {} }
   };
   $("shareBtn").onclick = doShare;
   const importFromHash = () => {
@@ -593,11 +674,48 @@
     } catch { return false; }
   };
 
+  // ------------------------------------------------------------ offline: keep the map around the loop on the phone
+  if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register("sw.js").catch(() => {});
+  const OFF_CACHE = "loopnav-v1";
+  let offBusy = false;
+  const tileXY = (lng, lat, z) => { const n = 2 ** z, r = lat * Math.PI / 180; return [Math.floor((lng + 180) / 360 * n), Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n)]; };
+  const saveOffline = async force => {
+    const loop = R_().loop;
+    if (!loop || offBusy || !("caches" in window) || navigator.onLine === false) return;
+    const sig = cur + ":" + Math.round(loop.len) + ":" + loop.geo.length, prev = store.get("loopnav2:offline", null);
+    if (!force && prev && prev.sig === sig && Date.now() - prev.at < 7 * 864e5) return;
+    offBusy = true;
+    try {
+      const cache = await caches.open(OFF_CACHE), put = async (u, key) => { try { const r = await fetch(u); if (r.ok) { await cache.put(key || u, r.clone()); return r; } } catch {} return null; };
+      const sr = await put(STYLE_URL); if (!sr) throw new Error("style"); const style = await sr.json();
+      const urls = []; let tileTpl = null, maxz = 14;
+      for (const k in style.sources || {}) { const so = style.sources[k]; if (so.type !== "vector") continue;
+        if (so.url) { const tr = await put(so.url); if (tr) { const tj = await tr.json(); if (tj.tiles && tj.tiles[0]) { tileTpl = tj.tiles[0]; maxz = tj.maxzoom || 14; } } }
+        else if (so.tiles && so.tiles[0]) { tileTpl = so.tiles[0]; maxz = so.maxzoom || 14; } }
+      document.querySelectorAll('script[src*="maplibre"],link[href*="maplibre"]').forEach(el => urls.push(el.src || el.href));
+      if (style.sprite) ["", "@2x"].forEach(x => [".json", ".png"].forEach(e => urls.push(style.sprite + x + e)));
+      if (style.glyphs) { const fonts = new Set(); (style.layers || []).forEach(l => { const f = l.layout && l.layout["text-font"]; if (Array.isArray(f) && f.every(x => typeof x === "string")) fonts.add(f.join(",")); });
+        fonts.forEach(f => ["0-255", "256-511", "8192-8447"].forEach(rg => urls.push(style.glyphs.replace("{fontstack}", f).replace("{range}", rg)))); }
+      if (tileTpl) {
+        const seen = new Set(), step = 80; const pts = []; let acc = 0;
+        for (let i = 0; i < loop.geo.length; i++) { if (i === 0 || (acc += dist(loop.geo[i - 1], loop.geo[i])) >= step) { pts.push(loop.geo[i]); acc = 0; } }
+        for (let z = 11; z <= maxz; z++) pts.forEach(pt => { const [tx, ty] = tileXY(pt[0], pt[1], z), n = 2 ** z; for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const x = tx + dx, y = ty + dy; if (y < 0 || y >= n) continue; seen.add(z + "/" + (((x % n) + n) % n) + "/" + y); } });
+        [...seen].slice(0, 500).forEach(t => { const [z, x, y] = t.split("/"); urls.push(tileTpl.replace("{z}", z).replace("{x}", x).replace("{y}", y)); });
+      }
+      toast("Saving the map for offline use...", true, 4000);
+      let i = 0, done = 0, bad = 0;
+      await Promise.all(Array.from({ length: 6 }, async () => { while (i < urls.length) { const u = urls[i++]; if (await cache.match(u)) { done++; continue; } (await put(u)) ? done++ : bad++; } }));
+      store.set("loopnav2:offline", { sig, at: Date.now() });
+      if (mode === "plan") toast(bad > urls.length / 2 ? "Could not save the map for offline use." : "Map saved for offline use", bad > urls.length / 2 ? false : true, 4000);
+    } catch (e) { /* offline use is a bonus; ignore failures */ } finally { offBusy = false; }
+  };
+  let offTimer = null; const scheduleOffline = () => { clearTimeout(offTimer); offTimer = setTimeout(() => saveOffline(false), 2500); };
+
   // ------------------------------------------------------------ boot
   importFromHash(); refreshSel(); applyNight(); renderPlan(); startGPS();
-  if (!R_().loop && R_().wps.length > 1) computeRoute();
+  if (!R_().loop && R_().wps.length > 1) computeRoute(); else if (R_().loop) scheduleOffline();
   window.addEventListener("hashchange", () => { if (importFromHash()) loadRoute(); });
-  window.__nav = { get s() { return { cur, mode, lap, s, seg, off, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
+  window.__nav = { saveOffline, tileXY, get s() { return { cur, mode, lap, s, seg, off, detour, pos, route: R_() }; }, addStop, setMode, onFix, buildLoop, snap, startSim, camera: () => ({ camLng, camLat, camBear, camZoom }) };
 })();
 </script>
 </body>
